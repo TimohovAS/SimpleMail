@@ -880,6 +880,11 @@ class Database:
                           "coalesce(m.subject,'')||' '||coalesce(m.body_text,'')),?)>0 OR EXISTS "
                           "(SELECT 1 FROM attachments x WHERE x.message_id=m.id AND instr(casefold(x.name),?)>0))")
                 params += [needle] * 2
+        columns = ("m.id,m.account_id,m.folder,m.subject,m.sender,m.recipients,m.date_ts,"
+                   "m.seen,m.flagged,m.marks,m.is_spam,m.spam_reason,m.size,m.has_att,m.body_downloaded,m.delivery_state,m.delivery_error,a.email AS account_name")
+        sql = "SELECT " + columns + " FROM messages m JOIN accounts a ON a.id=m.account_id WHERE " + where
+        if view is None:
+            sql, params = self._one_gmail_copy(columns, where, params)
         tail = " ORDER BY m.date_ts DESC,m.id DESC"
         if limit is not None:
             tail += " LIMIT ?"; params.append(max(1, int(limit)))
@@ -887,9 +892,7 @@ class Database:
             if cancel is not None:
                 connection.set_progress_handler(lambda: int(cancel.is_set()), 1000)
             try:
-                return connection.execute("SELECT m.id,m.account_id,m.folder,m.subject,m.sender,m.recipients,m.date_ts,"
-                                          "m.seen,m.flagged,m.marks,m.is_spam,m.spam_reason,m.size,m.has_att,m.body_downloaded,m.delivery_state,m.delivery_error,a.email AS account_name "
-                                          "FROM messages m JOIN accounts a ON a.id=m.account_id WHERE " + where + tail, params).fetchall()
+                return connection.execute(sql + tail, params).fetchall()
             except sqlite3.OperationalError:
                 if cancel is not None and cancel.is_set():
                     return []  # поиск заменён более новым (пользователь печатает дальше) — это не ошибка
@@ -897,6 +900,29 @@ class Database:
             finally:
                 if cancel is not None:
                     connection.set_progress_handler(None, 0)
+
+    @staticmethod
+    def _one_gmail_copy(columns: str, where: str, params: list) -> tuple[str, list]:
+        """Список по всему ящику или по всем ящикам — каждое письмо Gmail один раз.
+
+        В Gmail одно письмо лежит во «Входящих» и в каждой своей метке, и программа хранит
+        его копию в каждой такой папке (тот же Message-ID и размер). В списке одной папки
+        копия одна, а в поиске по ящику без группировки письмо повторялось бы по 2–3 раза.
+        Показывается копия из «Входящих», затем из «Отправленных», затем из меток,
+        из корзины и спама — в последнюю очередь. У других серверов копии в разных папках —
+        отдельные письма, их не объединяем.
+        """
+        from .protocols import GMAIL_HOSTS
+        hosts = sorted(GMAIL_HOSTS)
+        key = ("CASE WHEN m.msgid_key IS NOT NULL AND m.folder NOT IN ('drafts','outbox') "
+               f"AND lower(rtrim(coalesce(a.imap_host,''),'.')) IN ({','.join('?' * len(hosts))}) "
+               "THEN m.account_id||' '||coalesce(m.size,'')||' '||m.msgid_key ELSE 'id '||m.id END")
+        rank = ("CASE m.folder WHEN 'inbox' THEN 0 WHEN 'sent' THEN 1 WHEN 'trash' THEN 3 "
+                "WHEN 'spam' THEN 3 ELSE 2 END, m.id")
+        names = ",".join("m." + column.split(" AS ")[-1].split(".")[-1] for column in columns.split(","))
+        inner = (f"SELECT {columns}, row_number() OVER (PARTITION BY {key} ORDER BY {rank}) AS copy_rank "
+                 "FROM messages m JOIN accounts a ON a.id=m.account_id WHERE " + where)
+        return f"SELECT {names} FROM ({inner}) m WHERE m.copy_rank=1", hosts + params
 
     def server_folders(self, account_id):
         return self.conn().execute("SELECT * FROM folders WHERE account_id=? AND view IS NOT NULL ORDER BY name", (account_id,)).fetchall()
