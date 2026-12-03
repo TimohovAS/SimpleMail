@@ -221,8 +221,51 @@ class TestUpdatesUI(unittest.TestCase):
         self.worker.call_args.kwargs["on_done"](updates.parse_release(release_data()))
         self.assertTrue(self.dialog.isVisible())
         self.assertEqual(self.dialog.notes.toPlainText(), "Release notes")
-        self.assertTrue(self.dialog.download_button.isEnabled())
-        self.assertFalse(self.dialog.install_button.isEnabled())
+        self.assertTrue(self.dialog.update_button.isEnabled())
+        self.assertEqual(self.dialog.update_button.text(), "Скачать и установить")
+
+    def test_one_button_downloads_then_installs_without_second_click(self):
+        self.dialog.release = updates.parse_release(release_data())
+        with mock.patch.object(updates, "installation_supported", return_value=True):
+            self.dialog._busy(False)
+        with mock.patch.object(updates, "installation_supported", return_value=True):
+            self.dialog.update_button.click()
+            self.assertTrue(self.dialog.busy)
+            self.assertFalse(self.dialog.update_button.isEnabled())
+            self.install.assert_not_called()
+            self.worker.call_args.kwargs["on_done"](Path("setup.exe"))
+        self.install.assert_called_once_with(Path("setup.exe"), self.dialog.release)
+
+    def test_declined_install_keeps_download_and_next_click_installs_it(self):
+        self.install.return_value = False
+        self.dialog.release = updates.parse_release(release_data())
+        with mock.patch.object(updates, "installation_supported", return_value=True):
+            self.dialog.download_and_install()
+            self.worker.call_args.kwargs["on_done"](Path("setup.exe"))
+            self.assertEqual(self.dialog.installer, Path("setup.exe"))
+            self.assertTrue(self.dialog.update_button.isEnabled())
+            self.install.return_value = True
+            self.worker.reset_mock()
+            self.dialog.update_button.click()
+            self.assertIs(self.worker.call_args.args[0], updates.verify_installer)  # no second download
+            self.worker.call_args.kwargs["on_done"](Path("setup.exe"))
+        self.assertEqual(self.install.call_count, 2)
+
+    def test_canceled_download_does_not_install(self):
+        self.dialog.release = updates.parse_release(release_data())
+        with mock.patch.object(updates, "installation_supported", return_value=True):
+            self.dialog.download_and_install()
+            self.worker.call_args.kwargs["on_done"](None)
+        self.install.assert_not_called()
+        self.assertTrue(self.dialog.update_button.isEnabled())
+
+    def test_source_launch_downloads_but_never_installs(self):
+        self.dialog.release = updates.parse_release(release_data())
+        with mock.patch.object(updates, "installation_supported", return_value=False):
+            self.dialog.download_and_install()
+            self.worker.call_args.kwargs["on_done"](Path("setup.exe"))
+            self.assertFalse(self.dialog.update_button.isEnabled())
+        self.install.assert_not_called()
 
     def test_no_install_before_verification_and_failed_verification_disables_install(self):
         self.dialog.release = updates.parse_release(release_data())
@@ -232,8 +275,8 @@ class TestUpdatesUI(unittest.TestCase):
             self.install.assert_not_called()
             from mailclient.errors import explain
             self.worker.call_args.kwargs["on_error"](explain(updates.UpdateError("damaged")))
-            self.assertFalse(self.dialog.install_button.isEnabled())
-            self.assertTrue(self.dialog.download_button.isEnabled())
+            self.assertIsNone(self.dialog.installer)
+            self.assertTrue(self.dialog.update_button.isEnabled())
         self.install.assert_not_called()
 
     def test_closing_cancels_download_and_late_automatic_check_does_not_reopen_app(self):
@@ -244,7 +287,7 @@ class TestUpdatesUI(unittest.TestCase):
         self.dialog.reject()
         self.assertTrue(self.dialog.cancel.is_set())
         self.worker.call_args.kwargs["on_done"](None)
-        self.assertTrue(self.dialog.download_button.isEnabled())
+        self.assertTrue(self.dialog.update_button.isEnabled())
         self.dialog.check(automatic=True)
         self.parent._closing = True
         self.worker.call_args.kwargs["on_done"](updates.parse_release(release_data()))
@@ -309,11 +352,8 @@ class TestUpdatesUI(unittest.TestCase):
                     response(json.dumps(release_data()).encode()), response(PAYLOAD)]):
             self.dialog.check()
             finish()
-            self.dialog.download()
-            self.assertFalse(self.dialog.install_button.isEnabled())
-            finish()
-            self.assertTrue(self.dialog.install_button.isEnabled())
-            self.dialog.install()
+            self.dialog.update_button.click()
+            self.assertFalse(self.dialog.update_button.isEnabled())
             self.install.assert_not_called()
             finish()
             self.install.assert_called_once()

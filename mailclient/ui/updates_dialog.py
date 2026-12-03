@@ -1,4 +1,4 @@
-"""Check, cancelable download, and explicit installation of a verified update."""
+"""Check, then one button: cancelable download and installation of a verified update."""
 from __future__ import annotations
 
 import threading
@@ -31,20 +31,18 @@ class UpdatesDialog(QDialog):
         self.progress = QProgressBar()
         self.progress.hide()
         self.check_button = QPushButton(tr("Проверить обновления"))
-        self.download_button = QPushButton(tr("Скачать"))
-        self.download_button.setEnabled(False)
-        self.install_button = QPushButton(tr("Установить и закрыть SimpleMail"))
-        self.install_button.setEnabled(False)
+        self.update_button = QPushButton(tr("Скачать и установить"))
+        self.update_button.setToolTip(tr("Скачать обновление, проверить его и установить. SimpleMail закроется."))
+        self.update_button.setEnabled(False)
         self.cancel_button = QPushButton(tr("Отменить загрузку"))
         self.cancel_button.hide()
         self.close_button = QPushButton(tr("Закрыть"))
         self.check_button.clicked.connect(self.check)
-        self.download_button.clicked.connect(self.download)
-        self.install_button.clicked.connect(self.install)
+        self.update_button.clicked.connect(self.download_and_install)
         self.cancel_button.clicked.connect(lambda: self.cancel.set())
         self.close_button.clicked.connect(self.reject)
         buttons = QHBoxLayout()
-        for button in (self.check_button, self.download_button, self.install_button):
+        for button in (self.check_button, self.update_button):
             buttons.addWidget(button)
         footer = QHBoxLayout()
         footer.addWidget(self.cancel_button)
@@ -60,8 +58,8 @@ class UpdatesDialog(QDialog):
     def _busy(self, value):
         self.busy = value
         self.check_button.setEnabled(not value)
-        self.download_button.setEnabled(not value and self.release is not None and self.installer is None)
-        self.install_button.setEnabled(not value and self.installer is not None and updates.installation_supported())
+        self.update_button.setEnabled(not value and self.release is not None
+                                      and (self.installer is None or updates.installation_supported()))
 
     def _begin(self):
         self._generation += 1
@@ -102,6 +100,15 @@ class UpdatesDialog(QDialog):
 
         run_task(updates.check_update, on_done=done, on_error=failed)
 
+    def download_and_install(self):
+        """Already downloaded: install at once; otherwise download, then install."""
+        if self.busy or self.release is None:
+            return
+        if self.installer is not None:
+            self.install()
+        else:
+            self.download()
+
     def download(self):
         if self.busy or self.release is None:
             return
@@ -126,10 +133,13 @@ class UpdatesDialog(QDialog):
             self._busy(False)
             if path is None:
                 self.status.setText(tr("Загрузка отменена."))
-            elif updates.installation_supported():
-                self.status.setText(tr("Обновление скачано и проверено. Можно установить."))
-            else:
+            elif not updates.installation_supported():
                 self.status.setText(tr("Для установки обновлений запустите собранную Windows-версию."))
+            else:
+                # download_update returns only a verified installer: hand it over right away
+                self.status.setText(tr("Обновление скачано и проверено. Можно установить."))
+                if self._install_callback(path, release):
+                    self.accept()
 
         def failed(error):
             if not self._current(generation):
