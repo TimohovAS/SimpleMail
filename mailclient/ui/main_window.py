@@ -1,7 +1,7 @@
 """Главное окно."""
 from __future__ import annotations
 
-from ..i18n import LANGUAGES, language, spam_reason, tr
+from ..i18n import LANGUAGES, language, tr
 
 import html
 import base64
@@ -1549,10 +1549,10 @@ class MainWindow(QMainWindow):
                         item.setToolTip(r["sender"] if key == "from" else r["recipients"])
                     elif key == "status" and r["delivery_error"]:
                         item.setToolTip(r["delivery_error"])
-                    elif r["spam_reason"]:
-                        item.setToolTip(tr("Спам-фильтр: ") + spam_reason(r["spam_reason"]))
                     elif key == "subject" and marks:
                         item.setToolTip(mark_text(marks))
+                    # Обрезанный текст ячейки показывает подсказкой MessageDelegate. Вердикт
+                    # спам-фильтра виден в шапке письма, на ячейки списка он не ставится.
                     if key == "subject" and marks:
                         item.setIcon(mark_icons[marks])
                     if key == "att" and r["has_att"]:
