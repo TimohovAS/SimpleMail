@@ -6,10 +6,12 @@
 """
 from __future__ import annotations
 
+import html
+
 from PySide6.QtCore import QEvent, QItemSelectionModel, QPointF, QRect, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QMouseEvent, QPalette
 from PySide6.QtWidgets import (QApplication, QHeaderView, QStyle, QStyledItemDelegate, QStyleOptionButton,
-                               QStyleOptionViewItem, QTableWidget)
+                               QStyleOptionViewItem, QTableWidget, QToolTip)
 
 from .theme import is_dark
 
@@ -25,14 +27,56 @@ def _indicator_size(style, widget) -> QSize:
                  style.pixelMetric(QStyle.PM_IndicatorHeight, None, widget))
 
 
+def is_elided(option: QStyleOptionViewItem) -> bool:
+    """Не помещается ли текст ячейки целиком (Qt рисует его с «…» в конце)."""
+    if not option.text:
+        return False
+    widget = option.widget
+    style = widget.style() if widget else QApplication.style()
+    rect = style.subElementRect(QStyle.SE_ItemViewItemText, option, widget)
+    margin = style.pixelMetric(QStyle.PM_FocusFrameHMargin, None, widget) + 1  # как у QCommonStyle
+    return option.fontMetrics.horizontalAdvance(option.text) > rect.width() - 2 * margin
+
+
+def cell_tooltip(text: str, tip: str, elided: bool) -> str:
+    """Подсказка ячейки: полный текст, если он обрезан, и собственная подсказка ячейки.
+
+    Если собственная подсказка уже содержит весь текст (полный адрес в «От»/«Кому»), она одна.
+    Текст письма экранируется: тема вида «<b>…» не должна стать разметкой подсказки.
+    """
+    lines = []
+    if elided and text and text not in tip:
+        lines.append(text)
+    if tip:
+        lines.append(tip)
+    if not lines:
+        return ""
+    return "<p>" + "<br>".join(html.escape(line).replace("\n", "<br>") for line in lines) + "</p>"
+
+
 class MessageDelegate(QStyledItemDelegate):
-    """Выделяет непрочитанные письма в тёмной теме, в том числе при выборе строки."""
+    """Выделяет непрочитанные письма в тёмной теме, в том числе при выборе строки.
+
+    Подсказка над ячейкой показывает её полный текст, если он не поместился в колонку.
+    """
 
     def initStyleOption(self, option, index):
         super().initStyleOption(option, index)
         if index.data(ROLE_UNREAD) and is_dark():
             option.palette.setColor(QPalette.Text, UNREAD_TEXT_DARK)
             option.palette.setColor(QPalette.HighlightedText, UNREAD_TEXT_DARK)
+
+    def helpEvent(self, event, view, option, index):
+        if event is None or view is None or event.type() != QEvent.ToolTip or not index.isValid():
+            return super().helpEvent(event, view, option, index)
+        opt = QStyleOptionViewItem(option)
+        self.initStyleOption(opt, index)
+        tip = cell_tooltip(opt.text or "", str(index.data(Qt.ToolTipRole) or ""), is_elided(opt))
+        if tip:
+            QToolTip.showText(event.globalPos(), tip, view, option.rect)
+        else:
+            QToolTip.hideText()
+        return True
 
 
 class SelectionCheckDelegate(QStyledItemDelegate):
