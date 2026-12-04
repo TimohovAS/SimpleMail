@@ -33,6 +33,7 @@ from .. import __version__
 from ..db import MARK_ANSWERED, MARK_FORWARDED, Database
 from ..delivery import deliver_outbox
 from ..mailops import change_messages, clear_count, delete_permanently, empty_spam, empty_trash, mark_seen, move_to_trash, restore_message, set_spam_state
+from ..errors import explain
 from ..protocols import build_message, mark_and_push, redirect_message, send_message, set_server_flag, set_server_flags, sync_account
 from ..spam import SpamFilter
 from .. import translate
@@ -76,6 +77,7 @@ DEFAULT_COLUMN_ORDER = ["check", "att", "flag", "from", "to", "subject", "date",
 # В исходящих папках главное — получатель: «Кому» и «От» на экране меняются местами.
 # В настройках порядок колонок сохраняется обычный, обмен делается только на время показа папки.
 OUTGOING_VIEWS = ("sent", "drafts", "outbox")
+FORWARD_CONFIRM_COUNT = 10  # больше писем пересылаем только после вопроса: столько же откроется окон
 LAYOUTS = [("classic", "Классическая: список сверху, письмо снизу"),
            ("wide", "Широкая: письмо справа"),
            ("list", "Только список")]
@@ -647,8 +649,11 @@ class MainWindow(QMainWindow):
         ready = one and self._shown.body_downloaded
         views = set(self._selected_folders().values())
         view = next(iter(views)) if len(views) == 1 else None
-        for k in ("reply", "reply_all", "forward"):
+        for k in ("reply", "reply_all"):
             self.acts[k].setEnabled(ready and view not in ("drafts", "outbox"))
+        # Несколько выбранных писем пересылаются каждое в своём окне.
+        self.acts["forward"].setEnabled(ready and view not in ("drafts", "outbox")
+                                        or len(ids) > 1 and bool(self._forwardable_ids()))
         self.acts["save_eml"].setEnabled(ready)
         self.acts["print"].setEnabled(ready)
         self.acts["find_in_message"].setEnabled(one)
@@ -2876,10 +2881,77 @@ class MainWindow(QMainWindow):
                            quote_header=self._quote_header(m), quote_text=m.body_text, in_reply_to=m.message_id,
                            references=self._references(m), mark_source=[m.id, MARK_ANSWERED], **self._rich_quote(m))
 
+    def _forwardable_ids(self) -> list[int]:
+        """Выбранные письма, которые можно переслать (черновики и исходящие — нет), по порядку списка."""
+        folders = self._selected_folders()
+        return [mid for mid in self._selected_ids() if folders.get(mid) not in ("drafts", "outbox")]
+
     def _forward(self):
+        if len(self._selected_ids()) > 1:
+            self._forward_selected()
+            return
         m = getattr(self, "_shown", None)
         if not m or not m.body_downloaded:
             return
+        self._forward_message(m)
+
+    def _forward_selected(self):
+        """Каждое выбранное письмо — в своём окне пересылки, как если бы «Переслать» нажали на
+        каждом по очереди. Незагруженные письма сначала скачиваются с сервера (в фоне)."""
+        ids = self._forwardable_ids()
+        if not ids:
+            return
+        if len(ids) > FORWARD_CONFIRM_COUNT and QMessageBox.question(
+                self, tr("Переслать"), tr("Открыть окна пересылки для писем: {0}?", len(ids))) != QMessageBox.Yes:
+            return
+        from .viewer import inline_parts
+        self.status.showMessage(tr("Подготовка писем к пересылке…"))
+
+        def work():
+            ready, failed, downloaded = [], [], []
+            for mid in ids:
+                if self._closing:
+                    return ready, failed, downloaded
+                light = self.db.message(mid, with_raw=False)
+                if light is None:  # письмо успели удалить
+                    continue
+                name = "«" + (light.subject or tr("(без темы)")) + "»"
+                try:
+                    m = fetch_message_body(self.db, mid)
+                except Exception as error:  # одно недоступное письмо не мешает переслать остальные
+                    logging.getLogger("simplemail").exception("Пересылка письма %s", mid)
+                    failed.append(name + ": " + explain(error).short())
+                    continue
+                if m is None or not m.body_downloaded:
+                    failed.append(name)
+                    continue
+                if not light.body_downloaded:
+                    downloaded.append(m)
+                ready.append((m, inline_parts(m.raw)))
+            return ready, failed, downloaded
+
+        def done(result):
+            if self._closing:
+                return
+            ready, failed, downloaded = result
+            self.status.clearMessage()
+            for m in downloaded:
+                self._queue_sync_refresh(m.account_id, (m.id,), "body")
+            for m, parts in ready:
+                self._forward_message(m, parts)
+            if failed:
+                QMessageBox.warning(self, tr("Переслать"),
+                                    tr("Не удалось загрузить для пересылки писем: {0}.", len(failed))
+                                    + "\n\n" + "\n".join(failed))
+
+        def fail(error):
+            if not self._closing:
+                self.status.clearMessage()
+                self._status_error(error)
+
+        run_task(work, on_done=done, on_error=fail)
+
+    def _forward_message(self, m, parts=None):
         subject = m.subject or ""
         header = tr("-------- Пересылаемое сообщение --------\nОт: {0}\nКому: {1}\nТема: {2}", m.sender, m.recipients, subject)
         subj = subject if subject.lower().startswith("fwd:") else "Fwd: " + subject
@@ -2889,12 +2961,13 @@ class MainWindow(QMainWindow):
         files = dict(attachments=list(loaded[1])) if loaded and loaded[0] == m.id else dict(attachments_from=m.id)
         self._open_compose(account_id=m.account_id, subject=subj, quote_header=header,
                            quote_text=m.body_text, mark_source=[m.id, MARK_FORWARDED],
-                           **files, **self._rich_quote(m))
+                           **files, **self._rich_quote(m, parts))
 
-    def _rich_quote(self, message):
+    def _rich_quote(self, message, parts=None):
         from .viewer import inline_parts
         displayed = getattr(self.viewer, "_msg", None)
-        parts = self.viewer._inline if displayed and displayed.id == message.id else inline_parts(message.raw)
+        if parts is None:
+            parts = self.viewer._inline if displayed and displayed.id == message.id else inline_parts(message.raw)
         return dict(quote_body_html=message.body_html,
                     quote_images=[(cid, mime, data) for cid, (mime, data) in parts.items()])
 

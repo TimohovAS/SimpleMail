@@ -877,5 +877,8 @@
   "фильтр ещё не обучен": "filter not trained yet",
   "чёрный список": "blacklist",
   "янв": "Jan",
-  "⚠ В пароле есть нелатинские буквы — проверьте раскладку клавиатуры.": "⚠ The password has non-Latin letters — check the keyboard layout."
+  "⚠ В пароле есть нелатинские буквы — проверьте раскладку клавиатуры.": "⚠ The password has non-Latin letters — check the keyboard layout.",
+  "Открыть окна пересылки для писем: {0}?": "Open forward windows for {0} messages?",
+  "Подготовка писем к пересылке…": "Preparing messages for forwarding…",
+  "Не удалось загрузить для пересылки писем: {0}.": "Could not load {0} messages for forwarding."
 }
