@@ -878,7 +878,11 @@
   "чёрный список": "blacklist",
   "янв": "Jan",
   "⚠ В пароле есть нелатинские буквы — проверьте раскладку клавиатуры.": "⚠ The password has non-Latin letters — check the keyboard layout.",
-  "Открыть окна пересылки для писем: {0}?": "Open forward windows for {0} messages?",
   "Подготовка писем к пересылке…": "Preparing messages for forwarding…",
-  "Не удалось загрузить для пересылки писем: {0}.": "Could not load {0} messages for forwarding."
+  "Переслать письма: {0}": "Forward {0} messages",
+  "Необязательно: этот текст будет в начале каждого письма": "Optional: this text will be added at the top of each message",
+  "Каждое письмо уйдёт отдельным письмом со своими вложениями. Отправка идёт в фоне — можно продолжать работу.": "Each message is sent separately with its own attachments. Sending runs in the background, so you can keep working.",
+  "Не удалось переслать писем: {0}.": "Could not forward {0} messages.",
+  "Подпись:": "Signature:",
+  "Текст:": "Text:"
 }

@@ -21,7 +21,7 @@ from email.utils import getaddresses, parseaddr
 from PySide6.QtCore import QDate, QItemSelection, QItemSelectionModel, QModelIndex, QSignalBlocker, QSize, Qt, QTimer, QUrl, Signal, Slot
 from PySide6.QtGui import QAction, QDesktopServices, QFont, QFontMetrics, QIcon, QKeySequence
 from PySide6.QtWidgets import (
-    QAbstractItemView, QApplication, QCheckBox, QComboBox, QDateEdit, QFileDialog, QHeaderView, QLabel, QLineEdit, QMainWindow, QMessageBox, QPushButton,
+    QAbstractItemView, QApplication, QCheckBox, QComboBox, QDateEdit, QDialog, QFileDialog, QHeaderView, QLabel, QLineEdit, QMainWindow, QMessageBox, QPushButton,
     QProgressBar, QSplitter, QTableWidget, QTableWidgetItem, QToolBar,
     QTreeWidgetItem, QVBoxLayout, QWidget, QHBoxLayout, QInputDialog, QToolButton, QButtonGroup, QMenu,
 )
@@ -42,6 +42,7 @@ from ..storage import attachments_dir
 from ..windows_integration import set_startup_enabled, startup_enabled, startup_supported
 from .account_dialog import AccountEditDialog, AccountsDialog
 from .compose_dialog import ComposeDialog, quote_html, signature_block
+from .forward_many import ForwardManyDialog, build_forward, forward_header, forward_subject
 from .image_resources import extract_inline_images
 from .spam_dialog import SpamDialog
 from .account_tree import AccountTree
@@ -77,7 +78,6 @@ DEFAULT_COLUMN_ORDER = ["check", "att", "flag", "from", "to", "subject", "date",
 # В исходящих папках главное — получатель: «Кому» и «От» на экране меняются местами.
 # В настройках порядок колонок сохраняется обычный, обмен делается только на время показа папки.
 OUTGOING_VIEWS = ("sent", "drafts", "outbox")
-FORWARD_CONFIRM_COUNT = 10  # больше писем пересылаем только после вопроса: столько же откроется окон
 LAYOUTS = [("classic", "Классическая: список сверху, письмо снизу"),
            ("wide", "Широкая: письмо справа"),
            ("list", "Только список")]
@@ -2896,53 +2896,56 @@ class MainWindow(QMainWindow):
         self._forward_message(m)
 
     def _forward_selected(self):
-        """Каждое выбранное письмо — в своём окне пересылки, как если бы «Переслать» нажали на
-        каждом по очереди. Незагруженные письма сначала скачиваются с сервера (в фоне)."""
+        """Несколько выбранных писем: адресат вводится один раз, а каждое письмо уходит отдельным
+        письмом в фоне — как если бы «Переслать» нажали на каждом и отправили. Незагруженные
+        письма сначала скачиваются с сервера; окна писем не открываются."""
         ids = self._forwardable_ids()
         if not ids:
             return
-        if len(ids) > FORWARD_CONFIRM_COUNT and QMessageBox.question(
-                self, tr("Переслать"), tr("Открыть окна пересылки для писем: {0}?", len(ids))) != QMessageBox.Yes:
+        first = self.db.message(ids[0], with_raw=False)
+        dlg = ForwardManyDialog(self.db, len(ids), first.account_id if first else None, parent=self)
+        if dlg.exec() != QDialog.Accepted:
             return
-        from .viewer import inline_parts
+        values = dlg.values()
+        account = self.db.account(values.pop("account_id"))
+        if account is None:
+            return
         self.status.showMessage(tr("Подготовка писем к пересылке…"))
 
         def work():
-            ready, failed, downloaded = [], [], []
+            queued, failed, downloaded = [], [], []
             for mid in ids:
                 if self._closing:
-                    return ready, failed, downloaded
+                    break
                 light = self.db.message(mid, with_raw=False)
                 if light is None:  # письмо успели удалить
                     continue
                 name = "«" + (light.subject or tr("(без темы)")) + "»"
                 try:
                     m = fetch_message_body(self.db, mid)
+                    if m is None or not m.body_downloaded:
+                        failed.append(name)
+                        continue
+                    if not light.body_downloaded:
+                        downloaded.append(m)
+                    raw, state = build_forward(self.db, m, account, **values)
+                    queued.append(self.db.save_composition(account.id, raw, state, None, queued=True))
                 except Exception as error:  # одно недоступное письмо не мешает переслать остальные
                     logging.getLogger("simplemail").exception("Пересылка письма %s", mid)
                     failed.append(name + ": " + explain(error).short())
-                    continue
-                if m is None or not m.body_downloaded:
-                    failed.append(name)
-                    continue
-                if not light.body_downloaded:
-                    downloaded.append(m)
-                ready.append((m, inline_parts(m.raw)))
-            return ready, failed, downloaded
+            return queued, failed, downloaded
 
         def done(result):
             if self._closing:
                 return
-            ready, failed, downloaded = result
+            queued, failed, downloaded = result
             self.status.clearMessage()
             for m in downloaded:
                 self._queue_sync_refresh(m.account_id, (m.id,), "body")
-            for m, parts in ready:
-                self._forward_message(m, parts)
+            self._deliver_one_by_one(list(queued))
             if failed:
-                QMessageBox.warning(self, tr("Переслать"),
-                                    tr("Не удалось загрузить для пересылки писем: {0}.", len(failed))
-                                    + "\n\n" + "\n".join(failed))
+                self._delivery_notice(QMessageBox.Warning, tr("Переслать"),
+                                      tr("Не удалось переслать писем: {0}.", len(failed)) + "\n\n" + "\n".join(failed))
 
         def fail(error):
             if not self._closing:
@@ -2951,23 +2954,37 @@ class MainWindow(QMainWindow):
 
         run_task(work, on_done=done, on_error=fail)
 
-    def _forward_message(self, m, parts=None):
-        subject = m.subject or ""
-        header = tr("-------- Пересылаемое сообщение --------\nОт: {0}\nКому: {1}\nТема: {2}", m.sender, m.recipients, subject)
-        subj = subject if subject.lower().startswith("fwd:") else "Fwd: " + subject
+    def _deliver_one_by_one(self, ids):
+        """Письма из «Исходящих» уходят по очереди. Нет связи с сервером — остальные остаются
+        в «Исходящих» до следующей проверки почты (одно сообщение вместо десятка одинаковых)."""
+        if not ids or self._closing:
+            self.reload_tree()
+            return
+        mid = ids.pop(0)
+
+        def finished(result):
+            if result in ("sent", "failed"):
+                self._deliver_one_by_one(ids)
+            else:
+                self.reload_tree()
+
+        self._deliver_in_background(mid, finished)
+
+    def _forward_message(self, m):
+        header = forward_header(m)
+        subj = forward_subject(m.subject)
         # Вложения открытого письма уже прочитаны для панели вложений; иначе окно письма
         # дочитает их в фоне и не будет ждать десятки МБ.
         loaded = getattr(self, "_shown_attachments", None)
         files = dict(attachments=list(loaded[1])) if loaded and loaded[0] == m.id else dict(attachments_from=m.id)
         self._open_compose(account_id=m.account_id, subject=subj, quote_header=header,
                            quote_text=m.body_text, mark_source=[m.id, MARK_FORWARDED],
-                           **files, **self._rich_quote(m, parts))
+                           **files, **self._rich_quote(m))
 
-    def _rich_quote(self, message, parts=None):
+    def _rich_quote(self, message):
         from .viewer import inline_parts
         displayed = getattr(self.viewer, "_msg", None)
-        if parts is None:
-            parts = self.viewer._inline if displayed and displayed.id == message.id else inline_parts(message.raw)
+        parts = self.viewer._inline if displayed and displayed.id == message.id else inline_parts(message.raw)
         return dict(quote_body_html=message.body_html,
                     quote_images=[(cid, mime, data) for cid, (mime, data) in parts.items()])
 
