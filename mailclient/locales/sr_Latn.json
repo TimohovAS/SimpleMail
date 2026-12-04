@@ -877,5 +877,12 @@
   "фильтр ещё не обучен": "filter još nije obučen",
   "чёрный список": "lista blokiranih",
   "янв": "jan",
-  "⚠ В пароле есть нелатинские буквы — проверьте раскладку клавиатуры.": "⚠ Lozinka sadrži nelatinična slova — proverite raspored tastature."
+  "⚠ В пароле есть нелатинские буквы — проверьте раскладку клавиатуры.": "⚠ Lozinka sadrži nelatinična slova — proverite raspored tastature.",
+  "Подготовка писем к пересылке…": "Priprema poruka za prosleđivanje…",
+  "Переслать письма: {0}": "Prosledi poruke: {0}",
+  "Необязательно: этот текст будет в начале каждого письма": "Neobavezno: ovaj tekst biće na početku svake poruke",
+  "Каждое письмо уйдёт отдельным письмом со своими вложениями. Отправка идёт в фоне — можно продолжать работу.": "Svaka poruka biće poslata posebno, sa svojim prilozima. Slanje ide u pozadini — možete nastaviti s radom.",
+  "Не удалось переслать писем: {0}.": "Nije uspelo prosleđivanje poruka: {0}.",
+  "Подпись:": "Potpis:",
+  "Текст:": "Tekst:"
 }

@@ -21,7 +21,7 @@ from email.utils import getaddresses, parseaddr
 from PySide6.QtCore import QDate, QItemSelection, QItemSelectionModel, QModelIndex, QSignalBlocker, QSize, Qt, QTimer, QUrl, Signal, Slot
 from PySide6.QtGui import QAction, QDesktopServices, QFont, QFontMetrics, QIcon, QKeySequence
 from PySide6.QtWidgets import (
-    QAbstractItemView, QApplication, QCheckBox, QComboBox, QDateEdit, QFileDialog, QHeaderView, QLabel, QLineEdit, QMainWindow, QMessageBox, QPushButton,
+    QAbstractItemView, QApplication, QCheckBox, QComboBox, QDateEdit, QDialog, QFileDialog, QHeaderView, QLabel, QLineEdit, QMainWindow, QMessageBox, QPushButton,
     QProgressBar, QSplitter, QTableWidget, QTableWidgetItem, QToolBar,
     QTreeWidgetItem, QVBoxLayout, QWidget, QHBoxLayout, QInputDialog, QToolButton, QButtonGroup, QMenu,
 )
@@ -33,6 +33,7 @@ from .. import __version__
 from ..db import MARK_ANSWERED, MARK_FORWARDED, Database
 from ..delivery import deliver_outbox
 from ..mailops import change_messages, clear_count, delete_permanently, empty_spam, empty_trash, mark_seen, move_to_trash, restore_message, set_spam_state
+from ..errors import explain
 from ..protocols import build_message, mark_and_push, redirect_message, send_message, set_server_flag, set_server_flags, sync_account
 from ..spam import SpamFilter
 from .. import translate
@@ -41,6 +42,7 @@ from ..storage import attachments_dir
 from ..windows_integration import set_startup_enabled, startup_enabled, startup_supported
 from .account_dialog import AccountEditDialog, AccountsDialog
 from .compose_dialog import ComposeDialog, quote_html, signature_block
+from .forward_many import ForwardManyDialog, build_forward, forward_header, forward_subject
 from .image_resources import extract_inline_images
 from .spam_dialog import SpamDialog
 from .account_tree import AccountTree
@@ -647,8 +649,11 @@ class MainWindow(QMainWindow):
         ready = one and self._shown.body_downloaded
         views = set(self._selected_folders().values())
         view = next(iter(views)) if len(views) == 1 else None
-        for k in ("reply", "reply_all", "forward"):
+        for k in ("reply", "reply_all"):
             self.acts[k].setEnabled(ready and view not in ("drafts", "outbox"))
+        # Несколько выбранных писем пересылаются каждое в своём окне.
+        self.acts["forward"].setEnabled(ready and view not in ("drafts", "outbox")
+                                        or len(ids) > 1 and bool(self._forwardable_ids()))
         self.acts["save_eml"].setEnabled(ready)
         self.acts["print"].setEnabled(ready)
         self.acts["find_in_message"].setEnabled(one)
@@ -2876,13 +2881,98 @@ class MainWindow(QMainWindow):
                            quote_header=self._quote_header(m), quote_text=m.body_text, in_reply_to=m.message_id,
                            references=self._references(m), mark_source=[m.id, MARK_ANSWERED], **self._rich_quote(m))
 
+    def _forwardable_ids(self) -> list[int]:
+        """Выбранные письма, которые можно переслать (черновики и исходящие — нет), по порядку списка."""
+        folders = self._selected_folders()
+        return [mid for mid in self._selected_ids() if folders.get(mid) not in ("drafts", "outbox")]
+
     def _forward(self):
+        if len(self._selected_ids()) > 1:
+            self._forward_selected()
+            return
         m = getattr(self, "_shown", None)
         if not m or not m.body_downloaded:
             return
-        subject = m.subject or ""
-        header = tr("-------- Пересылаемое сообщение --------\nОт: {0}\nКому: {1}\nТема: {2}", m.sender, m.recipients, subject)
-        subj = subject if subject.lower().startswith("fwd:") else "Fwd: " + subject
+        self._forward_message(m)
+
+    def _forward_selected(self):
+        """Несколько выбранных писем: адресат вводится один раз, а каждое письмо уходит отдельным
+        письмом в фоне — как если бы «Переслать» нажали на каждом и отправили. Незагруженные
+        письма сначала скачиваются с сервера; окна писем не открываются."""
+        ids = self._forwardable_ids()
+        if not ids:
+            return
+        first = self.db.message(ids[0], with_raw=False)
+        dlg = ForwardManyDialog(self.db, len(ids), first.account_id if first else None, parent=self)
+        if dlg.exec() != QDialog.Accepted:
+            return
+        values = dlg.values()
+        account = self.db.account(values.pop("account_id"))
+        if account is None:
+            return
+        self.status.showMessage(tr("Подготовка писем к пересылке…"))
+
+        def work():
+            queued, failed, downloaded = [], [], []
+            for mid in ids:
+                if self._closing:
+                    break
+                light = self.db.message(mid, with_raw=False)
+                if light is None:  # письмо успели удалить
+                    continue
+                name = "«" + (light.subject or tr("(без темы)")) + "»"
+                try:
+                    m = fetch_message_body(self.db, mid)
+                    if m is None or not m.body_downloaded:
+                        failed.append(name)
+                        continue
+                    if not light.body_downloaded:
+                        downloaded.append(m)
+                    raw, state = build_forward(self.db, m, account, **values)
+                    queued.append(self.db.save_composition(account.id, raw, state, None, queued=True))
+                except Exception as error:  # одно недоступное письмо не мешает переслать остальные
+                    logging.getLogger("simplemail").exception("Пересылка письма %s", mid)
+                    failed.append(name + ": " + explain(error).short())
+            return queued, failed, downloaded
+
+        def done(result):
+            if self._closing:
+                return
+            queued, failed, downloaded = result
+            self.status.clearMessage()
+            for m in downloaded:
+                self._queue_sync_refresh(m.account_id, (m.id,), "body")
+            self._deliver_one_by_one(list(queued))
+            if failed:
+                self._delivery_notice(QMessageBox.Warning, tr("Переслать"),
+                                      tr("Не удалось переслать писем: {0}.", len(failed)) + "\n\n" + "\n".join(failed))
+
+        def fail(error):
+            if not self._closing:
+                self.status.clearMessage()
+                self._status_error(error)
+
+        run_task(work, on_done=done, on_error=fail)
+
+    def _deliver_one_by_one(self, ids):
+        """Письма из «Исходящих» уходят по очереди. Нет связи с сервером — остальные остаются
+        в «Исходящих» до следующей проверки почты (одно сообщение вместо десятка одинаковых)."""
+        if not ids or self._closing:
+            self.reload_tree()
+            return
+        mid = ids.pop(0)
+
+        def finished(result):
+            if result in ("sent", "failed"):
+                self._deliver_one_by_one(ids)
+            else:
+                self.reload_tree()
+
+        self._deliver_in_background(mid, finished)
+
+    def _forward_message(self, m):
+        header = forward_header(m)
+        subj = forward_subject(m.subject)
         # Вложения открытого письма уже прочитаны для панели вложений; иначе окно письма
         # дочитает их в фоне и не будет ждать десятки МБ.
         loaded = getattr(self, "_shown_attachments", None)
