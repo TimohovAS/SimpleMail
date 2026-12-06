@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from ..i18n import LANGUAGES, language, tr
+from .. import dot_queue
 
 import html
 import base64
@@ -1176,6 +1177,11 @@ class MainWindow(QMainWindow):
         enabled.setCheckable(True)
         enabled.setChecked(account.enabled)
         enabled.triggered.connect(lambda checked: self._set_account_enabled(account_id, checked))
+        dot_access = menu.addAction(tr("Доступен для Дота"))
+        dot_access.setCheckable(True)
+        dot_access.setChecked(dot_queue.enabled(self.db, account_id))
+        dot_access.setEnabled(account.enabled)
+        dot_access.triggered.connect(lambda checked: self._set_account_dot_access(account_id, checked))
         menu.addSeparator()
         up = menu.addAction(tr("Вверх"))
         up.setEnabled(row > 0)
@@ -1267,6 +1273,16 @@ class MainWindow(QMainWindow):
             updated = self.db.account(account_id)
             if updated and updated.enabled:
                 self._mail_changed(account_id)
+
+    def _set_account_dot_access(self, account_id, enabled):
+        account = self.db.account(account_id)
+        if account is None:
+            return
+        try:
+            dot_queue.set_enabled(self.db, account_id, enabled and account.enabled)
+        except Exception as error:
+            from ..errors import explain
+            show_error(self, tr("Доступен для Дота"), explain(error))
 
     def _set_account_enabled(self, account_id, enabled):
         account = self.db.account(account_id)

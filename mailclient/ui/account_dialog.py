@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
 from pathlib import Path
 
 from ..db import Account, Database
+from .. import dot_queue
 from .storage_picker import StoragePicker
 from ..passwords import delete_password, get_password, set_password
 from ..protocols import test_connection
@@ -119,6 +120,10 @@ class AccountEditDialog(QDialog):
         self.storage = self.storage_picker.path_edit
         self._old_storage = a.storage_dir
         self.enabled = QCheckBox(tr("Проверять этот ящик")); self.enabled.setChecked(a.enabled)
+        self.dot_access = QCheckBox(tr("Доступен для Дота"))
+        self.dot_access.setChecked(bool(a.id and dot_queue.enabled(db, a.id)))
+        self.dot_access.setToolTip(tr("Только новые входящие после включения. Очередь хранится на этом ПК; "
+                                      "программа не пересылает письма. Не включайте для уже подключённых к Доту ящиков."))
         # Раньше это было только в меню «Файл → Скачать всю историю», и пункт не находили.
         self._history = db.get_setting(f"history:{a.id}") if a.id else None
         self.full_history = QCheckBox(tr("Скачивать все письма с сервера, включая старые"))
@@ -234,6 +239,7 @@ class AccountEditDialog(QDialog):
         form.addRow(tr("Подпись по умолчанию:"), self.signature)
         advanced_form.addRow("", self.enabled)
         form.addRow("", self.full_history)
+        form.addRow("", self.dot_access)
         trash_row = QHBoxLayout(); trash_row.addWidget(self.trash_days); trash_row.addStretch(1)
         advanced_form.addRow(tr("Очищать корзину через:"), trash_row)
 
@@ -763,7 +769,7 @@ class AccountEditDialog(QDialog):
                 except OSError as e:
                     QMessageBox.warning(self, tr("Папка хранения"), tr("Перенос прерван: {0}", e))
                     return
-        self.db.save_account(a)
+        self.db.save_account(a, dot_access=self.dot_access.isChecked())
         set_trash_days(self.db, a.id, self.trash_days.value())
         wanted = self.full_history.isChecked()
         if wanted != (self._history in ("running", "complete")):

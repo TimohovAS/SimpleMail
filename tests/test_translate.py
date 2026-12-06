@@ -355,6 +355,10 @@ class WindowTest(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def setUp(self):
+        # Keep synthetic API keys in the temporary database, never in the OS keyring.
+        keyring_patch = mock.patch.object(passwords, "keyring", None)
+        keyring_patch.start()
+        self.addCleanup(keyring_patch.stop)
         from mailclient.ui import main_window, viewer
         self.main_window = main_window
         self.tmp = tempfile.TemporaryDirectory()

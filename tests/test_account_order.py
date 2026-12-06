@@ -1,6 +1,7 @@
 """Порядок ящиков сохраняется и меняется кнопками и перетаскиванием."""
 import os
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -11,7 +12,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import QModelIndex, QPoint, QPointF, Qt
 from PySide6.QtWidgets import QApplication, QAbstractItemView
 
-from mailclient import i18n
+from mailclient import dot_queue, i18n
 from mailclient.db import Account, Database, Message
 from mailclient.ui import main_window, viewer
 from mailclient.ui.account_dialog import AccountsDialog
@@ -252,6 +253,37 @@ class TestMainAccountTree(DatabaseFixture):
             enabled.trigger()
         self.assertFalse(self.db.account(self.ids[1]).enabled)
         self.assertNotIn(self.ids[1], self.window._pending_mail)
+
+    def test_dot_menu_targets_clicked_account_and_revokes_pending_queue(self):
+        dot_queue.set_enabled(self.db, self.ids[0], True)
+        selected = self.window.current
+        menu = self.menu_for(self.window.tree.topLevelItem(2))
+        action = self.action(menu, "Доступен для Дота")
+        self.assertTrue(action.isCheckable())
+        self.assertFalse(action.isChecked())
+        action.trigger()
+        self.assertTrue(dot_queue.enabled(self.db, self.ids[2]))
+        self.assertTrue(dot_queue.enabled(self.db, self.ids[0]))
+        self.assertEqual(self.window.current, selected)
+        self.db.add_message(Message(account_id=self.ids[2], subject="Synthetic notice", server_folder="INBOX"),
+                            dot_received_at=int(time.time()) + 10)
+        self.assertEqual(len(dot_queue.list_pending(Path(self.db.path))), 1)
+        reopened = self.menu_for(self.window.tree.topLevelItem(2))
+        self.assertTrue(self.action(reopened, "Доступен для Дота").isChecked())
+        self.action(reopened, "Доступен для Дота").trigger()
+        self.assertFalse(dot_queue.enabled(self.db, self.ids[2]))
+        self.assertTrue(dot_queue.enabled(self.db, self.ids[0]))
+        self.assertEqual(dot_queue.list_pending(Path(self.db.path)), [])
+
+    def test_dot_menu_disabled_for_inactive_account_and_stale_action_cannot_grant_access(self):
+        menu = self.menu_for(self.window.tree.topLevelItem(1))
+        self.assertFalse(self.action(menu, "Доступен для Дота").isEnabled())
+        active_menu = self.menu_for(self.window.tree.topLevelItem(2))
+        account = self.db.account(self.ids[2])
+        account.enabled = False
+        self.db.save_account(account)
+        self.action(active_menu, "Доступен для Дота").trigger()
+        self.assertFalse(dot_queue.enabled(self.db, self.ids[2]))
 
     def test_check_during_sync_is_queued_and_serbian_menu_is_translated(self):
         self.window._check_account(self.ids[2])

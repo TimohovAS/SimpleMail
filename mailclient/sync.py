@@ -400,9 +400,9 @@ def sync_mailbox(db, acc, im, folder, progress, full_history=False, cancel=None,
                 if item is None:
                     continue
                 m, header_stub = parse_message(item[1]), False
+            arrived = imaplib.Internaldate2tuple(item[0])
             if not m.date_ts:
                 # Нет заголовка Date (или он испорчен): берём время получения письма сервером.
-                arrived = imaplib.Internaldate2tuple(item[0])
                 if arrived:
                     m.date_ts = int(time.mktime(arrived))
             m.account_id, m.folder, m.server_folder, m.uid, m.uidvalidity = acc.id, folder.view, folder.name, uid, validity
@@ -463,11 +463,19 @@ def sync_mailbox(db, acc, im, folder, progress, full_history=False, cancel=None,
                                   trash_origin_folder=candidate.trash_origin_folder or m.trash_origin_folder,
                                   trash_origin_server_folder=candidate.trash_origin_server_folder or m.trash_origin_server_folder,
                                   delivery_state=None, delivery_error=None, **raw_fields)
-            elif (new_id := db.add_message(m)) and _is_new_mail(m, original_last_uid):
-                if header_stub and stub_new_ids is not None:
-                    stub_new_ids.add(new_id)
-                else:
-                    new_count += 1
+            else:
+                # Use IMAP receipt time, never the sender-controlled Date. Reject
+                # historical backfill, a changed UID epoch and non-INBOX copies.
+                dot_received_at = (int(time.mktime(arrived))
+                                   if arrived and saved_validity == validity
+                                   and folder.name.upper() == INBOX and uid > original_last_uid
+                                   else None)
+                new_id = db.add_message(m, dot_received_at=dot_received_at)
+                if new_id and _is_new_mail(m, original_last_uid):
+                    if header_stub and stub_new_ids is not None:
+                        stub_new_ids.add(new_id)
+                    else:
+                        new_count += 1
             received.add(uid)
             completed_uids.add(uid)
             if not full_history:

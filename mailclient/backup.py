@@ -15,6 +15,7 @@ from contextlib import ExitStack, closing
 from datetime import datetime
 from pathlib import Path, PurePosixPath
 
+from .dot_queue import clear_all as clear_dot_access
 from .errors import MailValueError
 from .i18n import tr
 
@@ -46,6 +47,7 @@ def create_backup(db, destination, progress=lambda text: None):
                 target.execute("PRAGMA secure_delete = ON")  # стереть и сами байты, не только запись
                 with target:
                     target.execute("DELETE FROM settings WHERE key LIKE 'pw:%' OR key LIKE 'pw_source:%'")
+                    clear_dot_access(target)
         manifest = {"format": 1, "accounts": [account.id for account in accounts], "raw_paths": {}}
         with tempfile.NamedTemporaryFile(dir=destination.parent, prefix=".simplemail-backup-", suffix=".tmp", delete=False) as stream:
             temporary = Path(stream.name)
@@ -166,6 +168,7 @@ def prepare_restore(db, archive_path, progress=lambda text: None):
             original_dirs = {str(aid): folder for aid, folder in
                              restored.execute("SELECT id, storage_dir FROM accounts").fetchall() if folder}
             with restored:
+                clear_dot_access(restored)
                 for aid in accounts:
                     root = stage / "accounts" / str(aid)
                     root.mkdir(parents=True, exist_ok=True)
