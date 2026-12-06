@@ -545,11 +545,12 @@ class Database:
         d["enabled"] = bool(d["enabled"])
         return Account(**d)
 
-    def save_account(self, a: Account) -> int:
+    def save_account(self, a: Account, *, dot_access: bool | None = None) -> int:
         d = asdict(a)
         d.pop("id")
         d["imap_ssl"] = int(a.imap_security == "ssl")
         cols = list(d)
+        identity_changed = False
         with self.conn() as c:
             if a.id is None:
                 cur = c.execute(
@@ -558,10 +559,21 @@ class Database:
                 )
                 a.id = cur.lastrowid
             else:
+                identity_fields = ("email", "username", "imap_host", "imap_port", "imap_security", "auth_method")
+                old_identity = c.execute("SELECT " + ",".join(identity_fields) + " FROM accounts WHERE id=?",
+                                         (a.id,)).fetchone()
+                identity_changed = bool(old_identity and tuple(old_identity) !=
+                                        tuple(getattr(a, field) for field in identity_fields))
+                if identity_changed or not a.enabled:
+                    from .dot_queue import clear_account
+                    clear_account(c, a.id)
                 c.execute(
                     f"UPDATE accounts SET {','.join(k + '=?' for k in cols)} WHERE id=?",
                     [d[k] for k in cols] + [a.id],
                 )
+            if dot_access is not None:
+                from .dot_queue import save_access
+                save_access(c, a.id, dot_access and a.enabled and not identity_changed)
         return a.id
 
     def delete_account(self, account_id: int, *, delete_files=False) -> list[str]:
@@ -572,6 +584,8 @@ class Database:
             paths = [Path(row[0]) for row in self.conn().execute(
                 "SELECT DISTINCT raw_path FROM messages WHERE account_id=? AND raw_path IS NOT NULL", (account_id,))]
             with self.conn() as c:
+                from .dot_queue import clear_account
+                clear_account(c, account_id)
                 c.execute("DELETE FROM accounts WHERE id=?", (account_id,))
                 c.execute("DELETE FROM settings WHERE key IN (?,?,?,?,?)",
                           (f"pw:{account_id}", f"pw_source:{account_id}", f"history:{account_id}",
@@ -684,7 +698,7 @@ class Database:
         return min(downloaded, total), total
 
     # ---------- messages ----------
-    def add_message(self, m: Message) -> int | None:
+    def add_message(self, m: Message, *, dot_received_at: int | None = None) -> int | None:
         """Сохранить письмо, вложения в SQLite и копию .eml в папке ящика."""
         from .mailparse import message_attachment_names
 
@@ -715,6 +729,9 @@ class Database:
             self._index_refs(c, cur.lastrowid, m.refs)
             if m.body_downloaded:
                 self._note_message_contacts(c, m.folder, m.is_spam, m.sender, m.recipients, m.date_ts, m.raw)
+            if dot_received_at is not None and m.folder == "inbox" and not m.is_spam:
+                from .dot_queue import note_arrival
+                note_arrival(c, m.account_id, cur.lastrowid, dot_received_at)
             m.raw_path = d["raw_path"]
             return cur.lastrowid
 

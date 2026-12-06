@@ -143,8 +143,8 @@ class TestAccountOnboarding(unittest.TestCase):
         self.connection.side_effect = lambda *args: events.append("IMAP+SMTP") or self.success()
         self.task.side_effect = self.run_inline
         original_save = self.db.save_account
-        with mock.patch.object(self.db, "save_account", side_effect=lambda account:
-                               events.append("save") or original_save(account)):
+        with mock.patch.object(self.db, "save_account", side_effect=lambda account, **kwargs:
+                               events.append("save") or original_save(account, **kwargs)):
             dialog._save()
         self.assertEqual(events, ["sign_in", "token", "IMAP+SMTP", "save"])
         self.assertEqual(dialog.result(), QDialog.Accepted)
