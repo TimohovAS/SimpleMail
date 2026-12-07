@@ -164,7 +164,7 @@ class DotQueueTest(unittest.TestCase):
         with mock.patch("mailclient.ui.account_dialog.set_password", return_value=True):
             dialog = AccountEditDialog(self.db, self.acc)
             self.assertFalse(dialog.dot_access.isChecked())
-            self.assertEqual(dialog.dot_access.text(), "Доступен для Дота")
+            self.assertEqual(dialog.dot_access.text(), "Доступен для Dot")
             dialog.dot_access.setChecked(True)
             dialog._persist(self.acc)
             self.assertTrue(dot_queue.enabled(self.db, self.acc.id))

@@ -1177,7 +1177,7 @@ class MainWindow(QMainWindow):
         enabled.setCheckable(True)
         enabled.setChecked(account.enabled)
         enabled.triggered.connect(lambda checked: self._set_account_enabled(account_id, checked))
-        dot_access = menu.addAction(tr("Доступен для Дота"))
+        dot_access = menu.addAction(tr("Доступен для Dot"))
         dot_access.setCheckable(True)
         dot_access.setChecked(dot_queue.enabled(self.db, account_id))
         dot_access.setEnabled(account.enabled)
@@ -1282,7 +1282,7 @@ class MainWindow(QMainWindow):
             dot_queue.set_enabled(self.db, account_id, enabled and account.enabled)
         except Exception as error:
             from ..errors import explain
-            show_error(self, tr("Доступен для Дота"), explain(error))
+            show_error(self, tr("Доступен для Dot"), explain(error))
 
     def _set_account_enabled(self, account_id, enabled):
         account = self.db.account(account_id)

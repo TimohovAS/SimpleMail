@@ -258,7 +258,7 @@ class TestMainAccountTree(DatabaseFixture):
         dot_queue.set_enabled(self.db, self.ids[0], True)
         selected = self.window.current
         menu = self.menu_for(self.window.tree.topLevelItem(2))
-        action = self.action(menu, "Доступен для Дота")
+        action = self.action(menu, "Доступен для Dot")
         self.assertTrue(action.isCheckable())
         self.assertFalse(action.isChecked())
         action.trigger()
@@ -269,20 +269,20 @@ class TestMainAccountTree(DatabaseFixture):
                             dot_received_at=int(time.time()) + 10)
         self.assertEqual(len(dot_queue.list_pending(Path(self.db.path))), 1)
         reopened = self.menu_for(self.window.tree.topLevelItem(2))
-        self.assertTrue(self.action(reopened, "Доступен для Дота").isChecked())
-        self.action(reopened, "Доступен для Дота").trigger()
+        self.assertTrue(self.action(reopened, "Доступен для Dot").isChecked())
+        self.action(reopened, "Доступен для Dot").trigger()
         self.assertFalse(dot_queue.enabled(self.db, self.ids[2]))
         self.assertTrue(dot_queue.enabled(self.db, self.ids[0]))
         self.assertEqual(dot_queue.list_pending(Path(self.db.path)), [])
 
     def test_dot_menu_disabled_for_inactive_account_and_stale_action_cannot_grant_access(self):
         menu = self.menu_for(self.window.tree.topLevelItem(1))
-        self.assertFalse(self.action(menu, "Доступен для Дота").isEnabled())
+        self.assertFalse(self.action(menu, "Доступен для Dot").isEnabled())
         active_menu = self.menu_for(self.window.tree.topLevelItem(2))
         account = self.db.account(self.ids[2])
         account.enabled = False
         self.db.save_account(account)
-        self.action(active_menu, "Доступен для Дота").trigger()
+        self.action(active_menu, "Доступен для Dot").trigger()
         self.assertFalse(dot_queue.enabled(self.db, self.ids[2]))
 
     def test_check_during_sync_is_queued_and_serbian_menu_is_translated(self):

@@ -1,5 +1,5 @@
 {
-  "Доступен для Дота": "Available to Dot",
+  "Доступен для Dot": "Available to Dot",
   "Только новые входящие после включения. Очередь хранится на этом ПК; программа не пересылает письма. Не включайте для уже подключённых к Доту ящиков.": "Only new inbox messages after enabling. The queue stays on this PC; SimpleMail does not forward emails. Leave off for mailboxes already connected to Dot.",
   "\n\nПричина: {0}": "\n\nReason: {0}",
   "  (выключен)": "  (disabled)",

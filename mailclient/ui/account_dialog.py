@@ -120,7 +120,7 @@ class AccountEditDialog(QDialog):
         self.storage = self.storage_picker.path_edit
         self._old_storage = a.storage_dir
         self.enabled = QCheckBox(tr("Проверять этот ящик")); self.enabled.setChecked(a.enabled)
-        self.dot_access = QCheckBox(tr("Доступен для Дота"))
+        self.dot_access = QCheckBox(tr("Доступен для Dot"))
         self.dot_access.setChecked(bool(a.id and dot_queue.enabled(db, a.id)))
         self.dot_access.setToolTip(tr("Только новые входящие после включения. Очередь хранится на этом ПК; "
                                       "программа не пересылает письма. Не включайте для уже подключённых к Доту ящиков."))
