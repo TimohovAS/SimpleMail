@@ -1059,26 +1059,36 @@ class Database:
                         frontier |= add_keys(r)
 
         expand(add_keys(seed))
-        # Запасной способ — по теме: письма с «Re:»/«Fwd:» хотя бы у одного из писем, общим собеседником
-        # (кроме своих ящиков) и без ссылок на известные письма (такие — уже в другой переписке).
+        # Запасной способ — по теме: общий собеседник (кроме своих ящиков), нет ссылок на известные
+        # письма (такие — уже в другой переписке). Письмо без «Re:»/«Fwd:» и без ссылок — начало
+        # разговора: к нему добавляются только более поздние ответы, а раньше него переписка не
+        # начинается. Если начала среди найденных нет — им может стать ближайшее более раннее такое письмо.
         subject = seed["subject_key"] or ""
         if len(subject) >= 3:
             own = self._own_addresses(c)
             members = list(found.values())
             people = set().union(*(self._people(r, own) for r in members))
-            reply_like = any(has_reply_prefix(r["subject"]) for r in members)
+            is_start = lambda r: not has_reply_prefix(r["subject"]) and not (r["refs"] or "").strip()
             dates = [r["date_ts"] for r in members if r["date_ts"]]
             low, high = (min(dates) - 180 * 86400, max(dates) + 180 * 86400) if dates else (0, 2 ** 62)
+            candidates = [r for r in c.execute(
+                f"SELECT {cols} FROM messages WHERE subject_key=? AND folder NOT IN ({hidden}) "
+                f"AND coalesce(date_ts, 0) BETWEEN ? AND ? ORDER BY date_ts DESC LIMIT ?",
+                [subject] + list(THREAD_HIDDEN_FOLDERS) + [low, high, limit * 3])
+                if r["id"] not in found and people & self._people(r, own) and not self._refs_known(c, r["refs"])]
+            # Каждый ответ относится к последнему началу разговора, написанному не позже него.
+            ts = lambda r: r["date_ts"] or 0
+            begins = sorted(ts(r) for r in members + candidates if is_start(r))
+            owner = lambda t: max((x for x in begins if x <= t), default=None)
+            own_starts = [ts(r) for r in members if is_start(r)]
+            start = min(own_starts) if own_starts else owner(min(ts(r) for r in members))
+            head = None if own_starts else next((r for r in candidates if is_start(r) and ts(r) == start), None)
             extra = set()
-            for r in c.execute(f"SELECT {cols} FROM messages WHERE subject_key=? AND folder NOT IN ({hidden}) "
-                               f"AND coalesce(date_ts, 0) BETWEEN ? AND ? ORDER BY date_ts DESC LIMIT ?",
-                               [subject] + list(THREAD_HIDDEN_FOLDERS) + [low, high, limit * 3]):
-                if r["id"] in found:
-                    continue
-                if (reply_like or has_reply_prefix(r["subject"])) and people & self._people(r, own) \
-                        and not self._refs_known(c, r["refs"]):
-                    found[r["id"]] = r
-                    extra |= add_keys(r)
+            for r in candidates:
+                if r is not head and (is_start(r) or owner(ts(r)) != start):
+                    continue  # другое начало разговора с той же темой или ответ в нём
+                found[r["id"]] = r
+                extra |= add_keys(r)
             expand(extra)
         # Копии одного письма — одна (само открытое письмо, иначе из «Входящих»/«Отправленных»).
         best: dict[str, sqlite3.Row] = {}

@@ -115,6 +115,21 @@ class TestThreadQuery(ThreadDbCase):
         self.assertNotIn(linked, ids)     # ссылается на другую переписку
         self.assertEqual(self.db.thread(reply), [a, reply, dangling])
 
+    def test_new_conversation_is_not_merged_with_earlier_forward(self):
+        # Как в почте Андрея: «RE: predlog» (ответ на письма, которых нет в программе), его пересылка
+        # «Fwd: RE: predlog» без ссылок и через несколько дней новое письмо «Predlog» — разные разговоры.
+        older = self.add("o@x", "predlog", "kojadin.p@aviora.rs", "me@aviora.rs", 100)
+        re_ = self.add("r1@x", "RE: predlog", "kojadin.p@aviora.rs", "Sandra <s@piljan.rs>, me@aviora.rs", 1000,
+                       in_reply_to="sandra@piljan", references="<orig@x> <sandra@piljan>")
+        fwd = self.add("f@x", "Fwd: RE: predlog", "kojadin.p@aviora.rs", "me@aviora.rs", 2000)
+        new = self.add("n@x", "Predlog", "branislav.r@aviora.rs", "kojadin.p@aviora.rs, me@aviora.rs", 5000)
+        reply = self.add("r2@x", "Re: Predlog", "kojadin.p@aviora.rs", "branislav.r@aviora.rs, me@aviora.rs", 6000)
+        self.assertEqual(self.db.thread(new), [new, reply])
+        self.assertEqual(self.db.thread(reply), [new, reply])   # начало — ближайшее письмо без «Re:»
+        for start in (older, re_, fwd):
+            with self.subTest(start=start):
+                self.assertEqual(self.db.thread(start), [older, re_, fwd])
+
     def test_generic_short_subject_does_not_merge(self):
         a = self.add("a@x", "Re: ok", "ivan@el.rs", "me@aviora.rs", 100)
         self.add("b@x", "Re: ok", "ivan@el.rs", "me@aviora.rs", 200)
