@@ -72,6 +72,7 @@ OUTLOOK_SEPARATOR_RE = re.compile(r"border-top\s*:\s*solid[^;]*;\s*padding\s*:\s
 # относительные адреса вроде href="/cmd/newest") ничего не делают.
 _COMMAND_KEY = secrets.token_hex(8)
 THREAD_COMMANDS = ("expand", "collapse", "newest", "oldest")
+ATTACHMENT_ALL = -1  # «Сохранить…» в шапке карточки: все вложения письма
 
 
 def command_path(name: str) -> str:
@@ -82,6 +83,21 @@ def _command_name(path: str) -> str | None:
     prefix = f"/cmd/{_COMMAND_KEY}/"
     name = path[len(prefix):] if path.startswith(prefix) else None
     return name if name in THREAD_COMMANDS else None
+
+
+def attachment_path(message_id: int, index: int) -> str:
+    """Ссылка на вложение письма в карточке переписки (index = ATTACHMENT_ALL — сохранить все)."""
+    return command_path(f"att/{int(message_id)}/{'all' if index == ATTACHMENT_ALL else int(index)}")
+
+
+def _attachment_command(path: str) -> tuple[int, int] | None:
+    prefix = f"/cmd/{_COMMAND_KEY}/att/"
+    if not path.startswith(prefix):
+        return None
+    parts = path[len(prefix):].split("/")
+    if len(parts) != 2 or not parts[0].isdigit() or not (parts[1].isdigit() or parts[1] == "all"):
+        return None
+    return int(parts[0]), ATTACHMENT_ALL if parts[1] == "all" else int(parts[1])
 
 
 def _quote_kind(tag: str, attrs) -> str | None:
@@ -578,6 +594,11 @@ def thread_style() -> str:
             f".tag{{border:1px solid {line};border-radius:3px;padding:0 4px;font-size:8pt;margin-left:6px;}}"
             ".to,.snip{font-size:9pt;}"
             ".snip{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}"
+            f".atts{{display:block;font-size:9pt;color:{muted};margin-top:2px;}}"
+            ".atts .clip{width:12px;height:12px;vertical-align:-2px;margin-right:3px;}"
+            ".atts a.att{text-decoration:none;white-space:nowrap;}"
+            ".atts a.att:hover,.atts a.save:hover{text-decoration:underline;}"
+            ".atts a.save{text-decoration:none;white-space:nowrap;}"
             "details[open]>summary .snip,details:not([open])>summary .to{display:none;}"
             ".mb{padding:8px 12px 12px 12px;overflow-x:auto;}"
             ".mb.text{white-space:pre-wrap;}"
@@ -621,7 +642,32 @@ def _block_header(m, own_folder_tag: bool) -> str:
     to = f"<span class=\"to\">{' &nbsp;·&nbsp; '.join(parts)}</span>" if parts else ""
     snippet = _snippet(m.body_text) if getattr(m, "body_downloaded", True) else tr("Содержимое ещё не загружено")
     return (f"<span class=\"when\">{html.escape(human_date(m.date_ts, full=True))}</span>{who}{tag}"
-            f"<br>{to}<span class=\"snip\">{html.escape(snippet)}</span>")
+            f"<br>{to}<span class=\"snip\">{html.escape(snippet)}</span>{_attachments_line(m)}")
+
+
+# Скрепка (lucide paperclip) прямо в странице: внешних загрузок нет.
+_CLIP_SVG = ('<svg class="clip" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" '
+             'stroke-linecap="round" stroke-linejoin="round"><path d="m16 6-8.414 8.586a2 2 0 0 0 2.829 '
+             '2.829l8.414-8.586a4 4 0 1 0-5.657-5.657l-8.379 8.551a6 6 0 1 0 8.485 8.485l8.379-8.551"/></svg>')
+
+
+def _attachments_line(m) -> str:
+    """Вложения письма в шапке карточки (видны и у свёрнутой): щелчок по файлу открывает его,
+    «Сохранить…» — сохранить все. m.thread_attachments — [(имя, размер)], заполняется в фоне."""
+    files = getattr(m, "thread_attachments", None)
+    if not files:
+        return ""
+    from .attachments_bar import human_size
+    links = []
+    for i, (name, size) in enumerate(files):
+        title = tr("Открыть «{0}»", name)
+        size = f" ({html.escape(human_size(size))})" if size is not None else ""
+        links.append(f"<a class=\"att\" href=\"simplemail:{attachment_path(m.id, i)}\" title=\"{html.escape(title)}\">"
+                     f"{html.escape(name)}</a>{size}")
+    save_title = tr("Сохранить вложения этого письма")
+    save = (f"<a class=\"save\" href=\"simplemail:{attachment_path(m.id, ATTACHMENT_ALL)}\" "
+            f"title=\"{html.escape(save_title)}\">{html.escape(tr('Сохранить…'))}</a>")
+    return f"<span class=\"atts\">{_CLIP_SVG}{', '.join(links)} &nbsp;·&nbsp; {save}</span>"
 
 
 # Где читает пользователь: прокрутка страницы и свёрнутые письма переписки. Письмо, которое сейчас
@@ -803,6 +849,7 @@ class MessageView(QWidget):
     link_hovered = Signal(str)               # адрес ссылки под мышью ("" — мышь ушла со ссылки)
     thread_order_changed = Signal(bool)      # на странице переписки выбран порядок: True — новые сверху
     thread_message_clicked = Signal(int)     # щелчок по другому письму на странице переписки (id письма)
+    attachment_requested = Signal(int, int)  # щелчок по вложению в карточке переписки: (id письма, номер | ATTACHMENT_ALL)
     original_requested = Signal()            # в полосе перевода нажато «Показать оригинал»
 
     def __init__(self, parent=None, defer_web: bool = False):
@@ -1345,6 +1392,19 @@ class MessageView(QWidget):
         self.web.page().runJavaScript(script, QWebEngineScript.ScriptWorldId.ApplicationWorld, patched)
         self.state_changed.emit()
 
+    def thread_items(self):
+        """Письма показанной переписки (тот же список, что передан в show_thread) или None."""
+        return self._thread["items"] if self._thread is not None else None
+
+    def refresh_thread(self):
+        """Перестроить страницу переписки после изменения данных писем (например, пришли
+        размеры вложений): меняются только изменившиеся карточки, прокрутка остаётся."""
+        if self._thread is None or self._msg is None:
+            return
+        t = self._thread
+        self.show_thread(self._msg, t["items"], t["allowed"], collapsed=t["collapsed"],
+                         newest_first=t["newest_first"], keep_view=True)
+
     def thread_ids(self) -> list[int]:
         """id писем показанной переписки (пусто, если показано одно письмо)."""
         return [x.id for x in self._thread["items"]] if self._thread is not None else []
@@ -1387,6 +1447,10 @@ class MessageView(QWidget):
 
     def run_command(self, path: str):
         """Ссылки управления на странице переписки: развернуть / свернуть письма, порядок писем."""
+        attachment = _attachment_command(path)
+        if attachment is not None and self._thread is not None and attachment[0] in self.thread_ids():
+            self.attachment_requested.emit(*attachment)
+            return
         name = _command_name(path)
         if self._thread is None or self._msg is None or name is None:
             return  # адрес /cmd/… из самого письма (без ключа) ничего не меняет
@@ -1551,6 +1615,7 @@ class MessageView(QWidget):
         zoom = self.web.zoomFactor() or 1.0
         self.web.page().runJavaScript(
             f"(function(){{var e=document.elementFromPoint({pos.x() / zoom:.1f},{pos.y() / zoom:.1f});"
+            "if(e&&e.closest('.atts'))return '';"  # щелчок по вложению открывает файл, письмо не выбирается
             "e=e&&e.closest('body>details.msg');return e?e.id:'';})()",
             QWebEngineScript.ScriptWorldId.ApplicationWorld, self._clicked_block)
 

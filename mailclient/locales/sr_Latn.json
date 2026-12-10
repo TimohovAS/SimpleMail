@@ -886,5 +886,9 @@
   "Каждое письмо уйдёт отдельным письмом со своими вложениями. Отправка идёт в фоне — можно продолжать работу.": "Svaka poruka biće poslata posebno, sa svojim prilozima. Slanje ide u pozadini — možete nastaviti s radom.",
   "Не удалось переслать писем: {0}.": "Nije uspelo prosleđivanje poruka: {0}.",
   "Подпись:": "Potpis:",
-  "Текст:": "Tekst:"
+  "Текст:": "Tekst:",
+  "Открыть «{0}»": "Otvori „{0}“",
+  "Сохранить вложения этого письма": "Sačuvaj priloge ove poruke",
+  "Сохранить…": "Sačuvaj…",
+  "Вложения письма не найдены": "Prilozi poruke nisu pronađeni"
 }

@@ -886,5 +886,9 @@
   "Каждое письмо уйдёт отдельным письмом со своими вложениями. Отправка идёт в фоне — можно продолжать работу.": "Each message is sent separately with its own attachments. Sending runs in the background, so you can keep working.",
   "Не удалось переслать писем: {0}.": "Could not forward {0} messages.",
   "Подпись:": "Signature:",
-  "Текст:": "Text:"
+  "Текст:": "Text:",
+  "Открыть «{0}»": "Open “{0}”",
+  "Сохранить вложения этого письма": "Save this message's attachments",
+  "Сохранить…": "Save…",
+  "Вложения письма не найдены": "The message's attachments were not found"
 }
