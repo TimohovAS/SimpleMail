@@ -51,7 +51,7 @@ from .taskbar import TaskbarBadge
 from .tray import MailTray
 from .error_log import ErrorLog, ErrorLogDialog
 from .messages import show_error
-from .attachments_bar import AttachmentsBar
+from .attachments_bar import AttachmentsBar, open_attachment, save_attachment_files
 from .header import MessageHeader, QuickReply, human_date
 from .theme import THEME_MODES, apply_theme_mode, theme_mode
 from .icons import app_icon, icon
@@ -303,6 +303,7 @@ class MainWindow(QMainWindow):
         self.viewer.thread_order_changed.connect(lambda on: self.acts["thread_newest"].setChecked(on)
                                                  or self.db.set_setting("thread_newest_first", int(on)))
         self.viewer.thread_message_clicked.connect(self._activate_thread_message)
+        self.viewer.attachment_requested.connect(self._thread_attachment)
         self.att_bar = AttachmentsBar()
         self.att_bar.saved.connect(lambda t: self.status.showMessage(t, 8000))
         self.body_notice = QWidget()
@@ -1984,6 +1985,30 @@ class MainWindow(QMainWindow):
         elif self.viewer.thread_shown:
             self.viewer.show_message(m, allow_remote=self._sender_trusted(m.sender) or self.db.remote_images_allowed(m))
 
+    def _thread_attachment(self, mid: int, index: int):
+        """Щелчок по вложению в карточке переписки: открыть файл или сохранить все вложения письма.
+        Содержимое читается из письма в фоне (вложения бывают по десятку МБ)."""
+        def work():
+            m = self.db.message(mid, with_raw=False)
+            acc = self.db.account(m.account_id) if m else None
+            folder = str(Path(acc.storage_dir) / "Вложения") if acc and acc.storage_dir else ""
+            return self.db.message_attachments(mid), folder
+
+        def done(result):
+            if self._closing:
+                return
+            files, folder = result
+            if not files or index >= len(files):
+                self.status.showMessage(tr("Вложения письма не найдены"), 8000)
+            elif index >= 0:
+                open_attachment(self, *files[index])
+            else:
+                message = save_attachment_files(self, files, folder)
+                if message:
+                    self.status.showMessage(message, 8000)
+
+        run_task(work, on_done=done, on_error=self._status_error, local=True)
+
     def _activate_thread_message(self, mid: int):
         """Щелчок по письму на странице переписки: письмо выделяется в списке писем.
         Если его нет в списке — открывается его папка (поиск и фильтры списка сбрасываются)."""
@@ -2062,6 +2087,13 @@ class MainWindow(QMainWindow):
                 continue
             if item.body_html and "cid:" in item.body_html.lower():
                 item = db.message(mid)  # встроенные картинки берутся из самого письма
+            if item.has_att and item.body_downloaded:
+                # Вложения в шапке карточки, не открывая письмо. Здесь только имена из базы (быстро),
+                # размеры — после показа страницы (_load_thread_attachment_sizes): для них письмо разбирается.
+                try:
+                    item.thread_attachments = [(name, None) for name in db.attachment_names(mid, item.raw or None)]
+                except Exception:
+                    logging.getLogger("simplemail").exception("Вложения письма %s в переписке", mid)
             items.append(item)
         if known is not None and {(item.id, item.body_downloaded) for item in items} == known:
             return ids, None
@@ -2112,11 +2144,46 @@ class MainWindow(QMainWindow):
                     page = None  # порядок сменили, пока переписка собиралась
                 self.viewer.show_thread(current, items, allowed, page=page,
                                         newest_first=self.acts["thread_newest"].isChecked(), keep_view=refresh)
+                self._load_thread_attachment_sizes(items)
 
         if ready is not None:
             done(ready)  # собрана вместе с письмом
             return
         run_task(work, on_done=done, on_error=self._thread_error, local=True)
+
+    def _load_thread_attachment_sizes(self, items):
+        """Размеры вложений в карточках переписки: письма разбираются в фоне, затем меняются
+        только эти карточки (прокрутка и свёрнутые письма остаются)."""
+        wanted = [x.id for x in items if x.has_att and x.body_downloaded
+                  and (not getattr(x, "thread_attachments", None)
+                       or any(size is None for _, size in x.thread_attachments))]
+        if not wanted:
+            return
+
+        def work():
+            found = {}
+            for mid in wanted:
+                if self._closing or self.viewer.thread_items() is not items:
+                    break
+                try:
+                    found[mid] = [(name, len(data)) for name, data in self.db.message_attachments(mid)]
+                except Exception:
+                    logging.getLogger("simplemail").exception("Вложения письма %s в переписке", mid)
+            return found
+
+        def done(found):
+            if self._closing or self.viewer.thread_items() is not items:
+                return  # открыта другая переписка
+            changed = False
+            for x in items:
+                files = found.get(x.id)
+                if files and files != getattr(x, "thread_attachments", None):
+                    x.thread_attachments = files
+                    changed = True
+            if changed:
+                self.viewer.refresh_thread()
+
+        run_task(work, on_done=done, on_error=lambda e: None, local=True)
 
     def _thread_error(self, err):
         self._status_error(err, tr("Переписка"))

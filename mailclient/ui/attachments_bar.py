@@ -198,6 +198,53 @@ def cleanup_drag_files(max_age: float = DRAG_KEEP_SECONDS, now: float | None = N
             break
 
 
+def open_attachment(parent, name: str, data: bytes) -> None:
+    """Открыть вложение программой по умолчанию (опасные типы — только после вопроса)."""
+    if is_dangerous(name):
+        if QMessageBox.warning(parent, tr("Осторожно"), tr("«{0}» может содержать исполняемый код или активное содержимое.\nОткрыть всё равно?", name), QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            return
+    path = temporary_attachment(name, data)
+    mark_from_internet(path)
+    QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
+
+
+def save_attachment_as(parent, name: str, data: bytes, default_dir: str = "") -> str | None:
+    """«Сохранить как…» для одного вложения. Возвращает текст для строки статуса."""
+    start = str(Path(default_dir) / Path(name).name) if default_dir else Path(name).name
+    # Системный диалог Windows может аварийно завершить процесс с RPC_E_WRONG_THREAD.
+    options = QFileDialog.Option(0)
+    if os.name == "nt":
+        options |= QFileDialog.Option.DontUseNativeDialog
+    path, _ = QFileDialog.getSaveFileName(parent, tr("Сохранить вложение"), start, options=options)
+    if not path:
+        return None
+    Path(path).write_bytes(data)
+    mark_from_internet(path)
+    return tr("Сохранено: {0}", path)
+
+
+def save_attachment_files(parent, files: list[tuple[str, bytes]], default_dir: str = "") -> str | None:
+    """Одно вложение — «Сохранить как…», несколько — в выбранную папку (имена не перезаписываются)."""
+    if not files:
+        return None
+    if len(files) == 1:
+        return save_attachment_as(parent, *files[0], default_dir)
+    folder = QFileDialog.getExistingDirectory(parent, tr("Куда сохранить вложения"), default_dir)
+    if not folder:
+        return None
+    for name, data in files:
+        target = unique_path(Path(folder), name)
+        while True:
+            try:
+                with target.open("xb") as stream:
+                    stream.write(data)
+                break
+            except FileExistsError:
+                target = unique_path(Path(folder), name)
+        mark_from_internet(target)
+    return tr("Сохранено вложений: {0} в {1}", len(files), folder)
+
+
 class AttachmentList(QListWidget):
     """Список плашек вложений, из которого их можно перетащить наружу как файлы."""
 
@@ -389,46 +436,17 @@ class AttachmentsBar(QWidget):
         return result
 
     def _open(self, row: int):
-        name, data = self._files[row]
-        if is_dangerous(name):
-            if QMessageBox.warning(self, tr("Осторожно"), tr("«{0}» может содержать исполняемый код или активное содержимое.\nОткрыть всё равно?", name), QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
-                return
-        path = temporary_attachment(name, data)
-        mark_from_internet(path)
-        QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
+        open_attachment(self, *self._files[row])
 
     def _save_one(self, row: int):
-        name, data = self._files[row]
-        start = str(Path(self.default_dir) / Path(name).name) if self.default_dir else Path(name).name
-        # Системный диалог Windows может аварийно завершить процесс с RPC_E_WRONG_THREAD.
-        options = QFileDialog.Option(0)
-        if os.name == "nt":
-            options |= QFileDialog.Option.DontUseNativeDialog
-        path, _ = QFileDialog.getSaveFileName(self, tr("Сохранить вложение"), start, options=options)
-        if path:
-            Path(path).write_bytes(data)
-            mark_from_internet(path)
-            self.saved.emit(tr("Сохранено: {0}", path))
+        done = save_attachment_as(self, *self._files[row], self.default_dir)
+        if done:
+            self.saved.emit(done)
 
     def _save_rows(self, rows: list[int]):
-        if len(rows) == 1:
-            self._save_one(rows[0])
-            return
-        folder = QFileDialog.getExistingDirectory(self, tr("Куда сохранить вложения"), self.default_dir)
-        if not folder:
-            return
-        for r in rows:
-            name, data = self._files[r]
-            target = unique_path(Path(folder), name)
-            while True:
-                try:
-                    with target.open("xb") as stream:
-                        stream.write(data)
-                    break
-                except FileExistsError:
-                    target = unique_path(Path(folder), name)
-            mark_from_internet(target)
-        self.saved.emit(tr("Сохранено вложений: {0} в {1}", len(rows), folder))
+        done = save_attachment_files(self, [self._files[r] for r in rows], self.default_dir)
+        if done:
+            self.saved.emit(done)
 
     def _save_selected(self):
         rows = self._selected_rows() or list(range(len(self._files)))

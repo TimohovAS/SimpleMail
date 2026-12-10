@@ -292,6 +292,35 @@ class TestThreadPage(unittest.TestCase):
             v._clicked_block(block)
         self.assertEqual(clicked, [1])  # m3 уже выбрано, m9 — не из переписки
 
+    def test_attachments_in_card_header(self):
+        items = self.items()
+        items[0].thread_attachments = [("ponuda.pdf", 315_000), ("a<b>.xlsx", None)]
+        page = build_thread_page(items, 2, set(), True, "")
+        card = re.search(r'<details id="m1"[^>]*><summary>(.*?)</summary>', page.html, re.S).group(1)
+        self.assertIn('class="atts"', card)  # в шапке: видно и у свёрнутой карточки
+        self.assertIn("ponuda.pdf</a> (308 КБ)", card)
+        self.assertIn("a&lt;b&gt;.xlsx</a>", card)
+        self.assertIn("simplemail:" + viewer.attachment_path(1, 0), card)
+        self.assertIn("simplemail:" + viewer.attachment_path(1, viewer.ATTACHMENT_ALL), card)
+        self.assertNotIn('class="atts"', page.html.split('<details id="m2"')[1])  # у писем без вложений — ничего
+
+    def test_attachment_links(self):
+        with mock.patch.object(viewer, "HAS_WEBENGINE", False):
+            v = viewer.MessageView()
+        items = self.items()
+        asked = []
+        v.attachment_requested.connect(lambda mid, index: asked.append((mid, index)))
+        v.run_command(viewer.attachment_path(1, 0))  # переписка ещё не показана
+        v.show_thread(items[1], items, set())
+        v.open_link(viewer.QUrl("simplemail:" + viewer.attachment_path(3, 1)))
+        v.run_command(viewer.attachment_path(1, viewer.ATTACHMENT_ALL))
+        v.run_command(viewer.attachment_path(9, 0))  # письмо не из переписки
+        for path in ("/cmd/att/1/0", "/cmd/x/att/1/0", viewer.command_path("att/1"), viewer.command_path("att/1/x"),
+                     viewer.command_path("att/-1/0")):
+            v.run_command(path)
+        self.assertEqual(asked, [(3, 1), (1, viewer.ATTACHMENT_ALL)])
+        self.assertFalse(v._thread["collapsed"])
+
     def test_cards_style(self):
         style = viewer.thread_style()
         self.assertIn("details.msg{margin:", style)
@@ -408,6 +437,52 @@ class TestThreadInWindow(ThreadDbCase):
                     self.assertTrue(window._select_row(a))
                     self.assertEqual(window.viewer._msg.id, a)
                     single.assert_not_called()
+            finally:
+                with mock.patch.object(QMessageBox, "question", return_value=QMessageBox.Yes):
+                    window.close()
+
+    def test_thread_card_attachments_open_and_save(self):
+        from email.message import EmailMessage
+        a = self.add("a@x", "S", "Ivan <ivan@el.rs>", "me@aviora.rs", 100, body="Первое")
+        mail = EmailMessage()
+        mail["From"], mail["To"], mail["Subject"] = "Ivan <ivan@el.rs>", "me@aviora.rs", "Re: S"
+        mail["Message-ID"], mail["In-Reply-To"] = "<b@x>", "<a@x>"
+        mail["Date"] = "Mon, 2 Nov 2026 10:00:00 +0100"
+        mail.set_content("Второе")
+        mail.add_attachment(b"%PDF" + b"x" * 5000, maintype="application", subtype="pdf", filename="ponuda.pdf")
+        mail.add_attachment(b"abc", maintype="text", subtype="plain", filename="note.txt")
+        m = parse_message(mail.as_bytes())
+        m.account_id, m.folder, m.server_folder, m.uid, m.date_ts = self.acc, "inbox", "inbox", 99, 200
+        b = self.db.add_message(m)
+
+        def run_now(fn, *args, on_done=None, on_error=None, local=False, **kw):
+            if not local:
+                return
+            result = fn(*args, **kw)
+            if on_done:
+                on_done(result)
+
+        with mock.patch.object(main_window, "run_task", side_effect=run_now), \
+                mock.patch("mailclient.ui.mail_watch.MailWatcher"), \
+                mock.patch.object(main_window.MainWindow, "check_mail"), \
+                mock.patch.object(viewer, "HAS_WEBENGINE", False):
+            window = main_window.MainWindow(self.db)
+            try:
+                window.acts["thread_view"].setChecked(True)
+                window._show_message(a)  # открыто первое письмо, вложения — у второго
+                self.assertEqual(window.viewer.thread_ids(), [a, b])
+                page = window.viewer._page_html
+                self.assertIn("ponuda.pdf</a> (5 КБ)", page)
+                self.assertIn("note.txt</a> (1 КБ)", page)
+                with mock.patch.object(main_window, "open_attachment") as opened:
+                    window.viewer.run_command(viewer.attachment_path(b, 0))
+                opened.assert_called_once()
+                self.assertEqual(opened.call_args.args[1:], ("ponuda.pdf", b"%PDF" + b"x" * 5000))
+                with mock.patch.object(main_window, "save_attachment_files", return_value="ok") as saved:
+                    window.viewer.run_command(viewer.attachment_path(b, viewer.ATTACHMENT_ALL))
+                self.assertEqual([name for name, _ in saved.call_args.args[1]], ["ponuda.pdf", "note.txt"])
+                self.assertTrue(saved.call_args.args[2].endswith("Вложения"))
+                self.assertEqual(window._shown.id, a)  # щелчок по вложению не выбирает письмо
             finally:
                 with mock.patch.object(QMessageBox, "question", return_value=QMessageBox.Yes):
                     window.close()
