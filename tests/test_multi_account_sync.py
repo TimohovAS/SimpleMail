@@ -115,6 +115,40 @@ class TestMultiAccountSync(unittest.TestCase):
         self.assertEqual(self.ids(), [self.first, second, second])
         self.assertEqual(self.window._errors, [("Second", error)])
 
+    def test_transient_network_failures_stay_out_of_error_badge_until_repeated(self):
+        net = ErrorInfo("Сервер не найден", "", "gaierror: [Errno 11001] getaddrinfo failed", transient=True)
+        for attempt in range(main_window.NET_FAILURES_TO_SHOW - 1):
+            self.jobs[-1][1]["on_error"](net)
+            self.assertEqual(self.window._errors, [])
+            self.assertEqual(self.window.error_log.unseen, 0)
+            self.assertEqual(self.window.syncing, 0)
+            self.window.check_mail()
+        self.jobs[-1][1]["on_error"](net)  # третья неудача подряд — ящик действительно недоступен
+        self.assertEqual(self.window._errors, [("First", net)])
+        self.assertEqual(self.window.error_log.unseen, 1)
+
+    def test_success_resets_network_failure_count(self):
+        net = ErrorInfo("Сервер не найден", "", "", transient=True)
+        for _ in range(main_window.NET_FAILURES_TO_SHOW - 1):
+            self.jobs[-1][1]["on_error"](net)
+            self.window.check_mail()
+        self.jobs[-1][1]["on_done"](0)
+        for _ in range(main_window.NET_FAILURES_TO_SHOW - 1):
+            self.window.check_mail()
+            self.jobs[-1][1]["on_error"](net)
+        self.assertEqual(self.window.error_log.unseen, 0)
+
+    def test_other_errors_and_manual_checks_are_shown_at_once(self):
+        auth = ErrorInfo("Сервер не принял логин или пароль", "", "")
+        self.jobs[-1][1]["on_error"](auth)
+        self.assertEqual(self.window.error_log.unseen, 1)
+        net = ErrorInfo("Сервер не найден", "", "", transient=True)
+        with mock.patch.object(main_window, "show_error") as shown:
+            self.window.check_mail(manual=True)
+            self.jobs[-1][1]["on_error"](net)
+        shown.assert_called_once()
+        self.assertEqual(self.window._errors, [("First", net)])
+
     def test_stop_cancels_joined_accounts_without_automatically_restarting_pending_work(self):
         second = self.add_account("Second")
         self.window._mail_changed(second)
