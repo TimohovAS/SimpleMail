@@ -67,6 +67,11 @@ ROLE_ID = Qt.UserRole
 ROLE_SORT = Qt.UserRole + 1
 ROLE_TITLE = Qt.UserRole + 10  # название папки в дереве без счётчика
 FLAG_COLOR = "#dc2626"
+log = logging.getLogger(__name__)
+
+# Сбой сети при автопроверке попадает в «Ошибки: N» только если ящик не проверился
+# столько раз подряд; одиночные сбои (выход из сна, короткий обрыв) проходят сами.
+NET_FAILURES_TO_SHOW = 3
 
 # колонки списка писем: (ключ, заголовок)
 COLUMNS = [("att", ""), ("from", "От"), ("to", "Кому"), ("subject", "Тема"), ("date", "Получено"), ("size", "Размер"),
@@ -167,6 +172,7 @@ class MainWindow(QMainWindow):
         self._counts_pending = False
         self._body_requests = {}
         self._body_errors = {}
+        self._net_failures = {}  # ящик → сколько проверок подряд не прошли из-за сбоя сети
         self._message_generation = 0
         self._message_loading = None
         self._rows_generation = 0
@@ -2621,9 +2627,19 @@ class MainWindow(QMainWindow):
 
     def _sync_done(self, n, account_id=None):
         self._new_total += n or 0
+        self._net_failures.pop(account_id, None)
         self._sync_finished(account_id)
 
     def _sync_error(self, name, err, account_id=None):
+        failures = self._net_failures.get(account_id, 0) + 1 if err.transient else 0
+        self._net_failures[account_id] = failures
+        if err.transient and not self._manual_check and failures < NET_FAILURES_TO_SHOW:
+            # Сбой сети при автопроверке (например, сразу после выхода из сна) обычно проходит
+            # к следующей проверке: подробности уже в файле журнала, значок «Ошибки» не нужен.
+            log.info("Проверка ящика «%s» не прошла из-за сбоя сети (%s подряд), повторится сама: %s",
+                     name, failures, err.details)
+            self._sync_finished(account_id, offer_history=False)
+            return
         self._errors.append((name, err))
         self.error_log.add(tr("Проверка ящика «{0}»", name), err)
         self._update_error_button()

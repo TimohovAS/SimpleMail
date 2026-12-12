@@ -29,6 +29,9 @@ class ErrorInfo:
     summary: str
     hint: str
     details: str
+    # Временный сбой сети (нет DNS, разрыв, тайм-аут): обычно проходит сам, например
+    # сразу после выхода компьютера из сна. Ошибки входа и настроек — не временные.
+    transient: bool = False
 
     def short(self) -> str:
         return f"{self.summary}. {self.hint}" if self.hint else self.summary
@@ -75,6 +78,28 @@ AUTH_HINT = ("Проверьте логин и пароль. Обычно лог
 
 
 def explain(e: Exception) -> ErrorInfo:
+    info = _explain(e)
+    info.transient = is_transient(e)
+    return info
+
+
+def is_transient(e: Exception) -> bool:
+    """Сбой сети, который обычно проходит сам: сервер не найден (DNS ещё не готов),
+    соединение разорвано или не ответило. Отказ в подключении, ошибки шифрования,
+    логина и ответы сервера временными не считаются: их надо исправлять в настройках."""
+    if isinstance(e, MailOperationError):
+        return False
+    if isinstance(e, TimeoutError) and getattr(e, "product", ""):
+        return False  # антивирус задерживает соединение — нужна настройка, см. explain
+    if isinstance(e, imaplib.IMAP4.abort):
+        return True
+    if isinstance(e, (ConnectionRefusedError, ssl.SSLError)):
+        return False
+    return isinstance(e, (socket.gaierror, socket.timeout, TimeoutError, ConnectionResetError,
+                          ConnectionAbortedError, BrokenPipeError))
+
+
+def _explain(e: Exception) -> ErrorInfo:
     kind = "IMAP" if isinstance(e, imaplib.IMAP4.error) else type(e).__name__
     details = f"{kind}: {_text(e)}"
     low = _text(e).lower()
