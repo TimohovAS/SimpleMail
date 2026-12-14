@@ -201,6 +201,20 @@ class TestLogin(unittest.TestCase):
         self.assertIn("STARTTLS", protocols.friendly_error(imaplib.IMAP4.error("LOGIN => LOGINDISABLED")))
 
 
+class TestTransientErrors(unittest.TestCase):
+    def test_network_glitches_are_transient_and_setup_problems_are_not(self):
+        import imaplib, socket, ssl
+        from mailclient.errors import MailOperationError, explain
+        for e in (socket.gaierror(11001, "getaddrinfo failed"), ConnectionResetError(10054, "reset"),
+                  TimeoutError("The read operation timed out"), imaplib.IMAP4.abort("Server shutting down.")):
+            self.assertTrue(explain(e).transient, e)
+        kaspersky = TimeoutError("timed out")
+        kaspersky.product = "Kaspersky"
+        for e in (imaplib.IMAP4.error("AUTHENTICATIONFAILED Invalid credentials"), ConnectionRefusedError(),
+                  ssl.SSLError("wrong version number"), MailOperationError("x"), kaspersky, ValueError("x")):
+            self.assertFalse(explain(e).transient, e)
+
+
 class TestStorage(Base):
     def test_eml_files(self):
         store = Path(self.tmp.name) / "Почта"
