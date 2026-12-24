@@ -19,7 +19,7 @@ from pathlib import Path
 
 from email.utils import getaddresses, parseaddr
 
-from PySide6.QtCore import QDate, QItemSelection, QItemSelectionModel, QModelIndex, QSignalBlocker, QSize, Qt, QTimer, QUrl, Signal, Slot
+from PySide6.QtCore import QDate, QEvent, QItemSelection, QItemSelectionModel, QModelIndex, QSignalBlocker, QSize, Qt, QTimer, QUrl, Signal, Slot
 from PySide6.QtGui import QAction, QDesktopServices, QFont, QFontMetrics, QIcon, QKeySequence
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QCheckBox, QComboBox, QDateEdit, QDialog, QFileDialog, QHeaderView, QLabel, QLineEdit, QMainWindow, QMessageBox, QPushButton,
@@ -223,6 +223,10 @@ class MainWindow(QMainWindow):
         for title, value in (("Текущая папка", "folder"), ("Текущий ящик", "account"), ("Все ящики", "all")):
             self.search_scope.addItem(tr(title), value)
         self.search_scope.currentIndexChanged.connect(self._apply_search)
+        self.search_scope.hide()  # видно только во время поиска, см. _update_search_scope
+        self._global_search_pending = False
+        for widget in (self.search, self.search_scope):
+            widget.installEventFilter(self)
         self.date_from_on, self.date_to_on = QCheckBox(tr("С даты")), QCheckBox(tr("По дату"))
         self.date_from, self.date_to = QDateEdit(QDate.currentDate().addMonths(-1)), QDateEdit(QDate.currentDate())
         for check, edit in ((self.date_from_on, self.date_from), (self.date_to_on, self.date_to)):
@@ -242,8 +246,8 @@ class MainWindow(QMainWindow):
         search_row.addWidget(self.search, 1); search_row.addWidget(self.f_all); search_row.addWidget(self.f_unread)
         search_row.addWidget(self.f_flagged)
         filters_row = QHBoxLayout()
-        filters_row.addWidget(self.search_scope)
-        for widget in (self.date_from_on, self.date_from, self.date_to_on, self.date_to):
+        # Область поиска — последней: появляясь и исчезая, она не сдвигает фильтр дат.
+        for widget in (self.date_from_on, self.date_from, self.date_to_on, self.date_to, self.search_scope):
             filters_row.addWidget(widget)
         filters_row.addStretch(1)
 
@@ -1412,15 +1416,50 @@ class MainWindow(QMainWindow):
         keep_selection = self.current == (acc_id, view)
         if not keep_selection:
             self._search_limit = 500
+            # Щелчок по папке — показать её письма: область поиска возвращается к текущей папке.
+            self._global_search_pending = False
+            with QSignalBlocker(self.search_scope):
+                self.search_scope.setCurrentIndex(self.search_scope.findData("folder"))
+            self._update_search_scope()
         self.current = (acc_id, view)
         self._apply_outgoing_columns()
         self.reload_messages(keep_selection=keep_selection)
         self._update_actions()
 
     # ================= список писем =================
+    def _searching(self) -> bool:
+        return bool(self.search.text().strip()) or self.date_from_on.isChecked() or self.date_to_on.isChecked()
+
+    def _list_scope(self) -> str:
+        """Где искать. Без поиска список всегда показывает только выбранную папку."""
+        return self.search_scope.currentData() if self._searching() else "folder"
+
+    def _update_search_scope(self):
+        """«Текущая папка / Текущий ящик / Все ящики» нужно только для поиска: когда он закончен,
+        поле скрывается и возвращается к текущей папке."""
+        searching = self._searching()
+        if searching:
+            self._global_search_pending = False
+        visible = searching or self._global_search_pending
+        if not visible:
+            with QSignalBlocker(self.search_scope):
+                self.search_scope.setCurrentIndex(self.search_scope.findData("folder"))
+        self.search_scope.setVisible(visible)
+
+    def _cancel_pending_global_search(self):
+        """«Поиск по всем ящикам» открыли, но ничего не ввели и ушли из строки поиска."""
+        if self._global_search_pending and self.focusWidget() not in (self.search, self.search_scope):
+            self._global_search_pending = False
+            self._update_search_scope()
+
+    def eventFilter(self, watched, event):
+        if event.type() == QEvent.FocusOut and watched in (self.search, self.search_scope):
+            QTimer.singleShot(0, self._cancel_pending_global_search)
+        return super().eventFilter(watched, event)
+
     def _search_parameters(self):
         acc_id, view = self.current
-        scope = self.search_scope.currentData()
+        scope = self._list_scope()
         since = datetime.combine(self.date_from.date().toPython(), datetime.min.time()).timestamp() if self.date_from_on.isChecked() else None
         until = datetime.combine(self.date_to.date().toPython() + timedelta(days=1), datetime.min.time()).timestamp() if self.date_to_on.isChecked() else None
         return (self.search.text(), None if scope == "all" else acc_id, view if scope == "folder" else None,
@@ -1514,7 +1553,7 @@ class MainWindow(QMainWindow):
         more = len(rows) > self._search_limit
         rows = rows[:self._search_limit]
         self.search_more.setVisible(more)
-        scope = self.search_scope.currentData()
+        scope = self._list_scope()
         for key in ("account", "folder"):
             self.table.setColumnHidden(COL[key], scope == "folder")
         self.table.setColumnHidden(COL["status"], not any(row["delivery_state"] or not row["body_downloaded"] for row in rows))
@@ -1652,6 +1691,7 @@ class MainWindow(QMainWindow):
     def _apply_search(self, *_):
         if not hasattr(self, "table"):
             return
+        self._update_search_scope()
         self._search_generation += 1
         self._rows_generation += 1
         self._list_target_loading = False
@@ -1710,7 +1750,7 @@ class MainWindow(QMainWindow):
                     self._search_limit = limit
                     done(rows)
             run_task(work, on_done=selected_done, on_error=fail, local=True)
-        elif current[0] or self.search_scope.currentData() == "all":
+        elif current[0] or self._list_scope() == "all":
             run_task(self.db.search_messages, *parameters, cancel=cancel, flagged=flagged,
                      on_done=done, on_error=fail, local=True)
         else:
@@ -1721,7 +1761,9 @@ class MainWindow(QMainWindow):
         self._run_search()
 
     def _global_search(self):
+        self._global_search_pending = True
         self.search_scope.setCurrentIndex(self.search_scope.findData("all"))
+        self._update_search_scope()
         self.search.setFocus(); self.search.selectAll()
 
     def _select_all_messages(self):
@@ -2073,6 +2115,8 @@ class MainWindow(QMainWindow):
             with QSignalBlocker(check):
                 check.setChecked(False)
             edit.setEnabled(False)
+        self._global_search_pending = False
+        self._update_search_scope()
         self.f_all.setChecked(True)
 
     def _toggle_thread_order(self, newest_first: bool):
